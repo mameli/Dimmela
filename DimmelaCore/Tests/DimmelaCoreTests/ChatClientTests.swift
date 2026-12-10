@@ -173,4 +173,37 @@ struct ChatClientTests {
             try await client(stub).complete(messages)
         }
     }
+
+    @Test("a server on this Mac that is not running names Ollama, LM Studio or llama.cpp by port", arguments: [
+        ("http://localhost:11434/v1", "localhost:11434", 11434 as Int?, "Ollama"),
+        ("http://127.0.0.1:1234/v1", "127.0.0.1:1234", 1234, "LM Studio"),
+        ("http://localhost:8080/v1", "localhost:8080", 8080, "llama.cpp"),
+    ])
+    func localServerNotRunning(baseURL: String, address: String, port: Int?, program: String) async {
+        let client = ChatClient(baseURL: URL(string: baseURL)!, apiKey: nil, model: "m") { _ in
+            throw URLError(.cannotConnectToHost)
+        }
+
+        do {
+            _ = try await client.complete(messages)
+            Issue.record("no error")
+        } catch let error as ChatClient.Failure {
+            #expect(error == .localServerNotRunning(address: address, port: port))
+            #expect(error.localizedDescription.contains(program))
+            #expect(error.localizedDescription.contains(address))
+        } catch {
+            Issue.record("unexpected \(error)")
+        }
+    }
+
+    @Test("cannotConnectToHost to a remote host keeps the system URLError")
+    func remoteCannotConnect() async {
+        let client = ChatClient(baseURL: URL(string: "https://api.example.com/v1")!, apiKey: nil, model: "m") { _ in
+            throw URLError(.cannotConnectToHost)
+        }
+
+        await #expect(throws: URLError(.cannotConnectToHost)) {
+            try await client.complete(messages)
+        }
+    }
 }

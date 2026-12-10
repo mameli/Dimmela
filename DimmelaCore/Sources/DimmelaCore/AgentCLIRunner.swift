@@ -11,6 +11,8 @@ extension AgentCLI {
         case invalidModel(AgentCLI, String)
         /// The agent's own message, as it wrote it.
         case failed(AgentCLI, String)
+        /// The CLI refused an option Dimmela runs it with, in its own words.
+        case unknownOption(AgentCLI, String)
 
         public var errorDescription: String? {
             switch self {
@@ -19,6 +21,11 @@ extension AgentCLI {
                 "Pi is not installed: install it with \(AgentCLI.pi.installCommand) in Terminal, then run pi and sign in with /login."
             case .notSignedIn(.pi):
                 "Pi is not signed in to this model's provider: run pi in Terminal and sign in with /login, then try again."
+            // Antigravity signs in when started with no arguments.
+            case .notInstalled(.antigravity):
+                "Antigravity is not installed: install it with \(AgentCLI.antigravity.installCommand) in Terminal, then run agy and sign in."
+            case .notSignedIn(.antigravity):
+                "Antigravity is not signed in: run agy in Terminal and sign in, then try again."
             case .notInstalled(let cli):
                 "\(cli.name) is not installed: install it with \(cli.installCommand) in Terminal, then sign in with \(cli.signInCommand)."
             case .notSignedIn(let cli):
@@ -33,6 +40,8 @@ extension AgentCLI {
                 "\"\(model)\" is not a model name for \(cli.name): choose one in its profile in Settings › Post-processing."
             case .failed(let cli, let reason):
                 "\(cli.name): \(reason)"
+            case .unknownOption(let cli, let reason):
+                "\(cli.name) does not know an option Dimmela uses (\(reason)): update \(cli.name) and Dimmela, then try again."
             }
         }
     }
@@ -76,10 +85,11 @@ extension AgentCLI {
         /// Why the CLI cannot be used now, `nil` when it can as far as can be told without a run.
         public func unavailability() async -> Failure? {
             guard let executable = await locate() else { return .notInstalled(cli) }
+            if cli == .copilot { return AgentCLI.copilotAccount(environment: environment) == nil ? .notSignedIn(cli) : nil }
             guard let check = cli.signInCheckArguments,
                   let result = try? await runAside(executable, check, timeout: .seconds(30)), result.ending == .exited
             else { return nil }
-            return cli.isSignedIn(status: result.status, output: result.output) ? nil : .notSignedIn(cli)
+            return cli.isSignedIn(status: result.status, output: result.output, errors: result.errors) ? nil : .notSignedIn(cli)
         }
 
         /// The CLI's version as it prints it (`2.2.5`), `nil` if it is not installed or prints none.
@@ -113,6 +123,8 @@ extension AgentCLI {
             guard !model.hasPrefix("-") else { throw Failure.invalidModel(cli, model) }
             let (instructions, prompt) = try AgentCLI.conversation(fromRequestBody: request.httpBody ?? Data())
             let input = cli.input(instructions: instructions, prompt: prompt)
+            // Signed out, Antigravity would wait a minute for a sign-in in the browser.
+            if cli == .antigravity, let failure = await unavailability() { throw failure }
             Place.removeLeftovers()
             let place = try Place(cli, environment: environment)
             defer { place.remove() }
@@ -122,7 +134,7 @@ extension AgentCLI {
             log("LLM request through \(cli.name), model \(model.isEmpty ? "default" : model), \(input.utf8.count) bytes")
             let result = try await run(
                 executable, cli.arguments(model: model, reasoning: reasoning, folder: place.folder),
-                in: place, input: Data(input.utf8), timeout: timeout
+                in: place, input: cli.standardInput(input), timeout: timeout
             )
             let outcome = cli.outcome(ofEvents: result.output)
             // Also after a timeout or Esc: the session holds the Transcript.
@@ -145,6 +157,7 @@ extension AgentCLI {
                 log("\(cli.name) failed: \(outcome.failure ?? "exit \(result.status)")")
                 let signIn = ["login", "log in", "sign in", "signed in", "authenticat", "no api key"].contains { reason.localizedCaseInsensitiveContains($0) }
                 if signIn { throw Failure.notSignedIn(cli) }
+                if AgentCLI.isUnknownOption(reason) { throw Failure.unknownOption(cli, reason) }
                 if outcome.failure != nil || result.status != 0 { throw Failure.failed(cli, reason) }
             }
             guard let reply = outcome.reply?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty else {
@@ -208,6 +221,7 @@ extension AgentCLI {
             var environment = self.environment.filter { !AgentCLI.isRemoved($0.key) }.merging(cli.environment(scratch: place.scratch)) { $1 }
             // An npm install is a Node script: Node must be on the PATH a Mac app does not have.
             environment["PATH"] = executable.deletingLastPathComponent().path + ":" + AgentCLI.path(adding: environment["PATH"])
+            if let commands = cli.commandsFolder(scratch: place.scratch) { environment["PATH"] = commands.path + ":" + (environment["PATH"] ?? "") }
             process.environment = environment
             process.standardInput = try FileHandle(forReadingFrom: inputFile)
             process.standardOutput = try FileHandle(forWritingTo: outputFile)

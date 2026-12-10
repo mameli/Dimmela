@@ -49,6 +49,29 @@ struct PostProcessingSettings: View {
         }
         .formStyle(.grouped)
         .onAppear { editedID = editedID ?? profiles.selected?.id }
+        .task { await warmAgentModels() }
+    }
+
+    /// Pre-warms the model cache for other agent profiles in the list so switching to them opens
+    /// a filled Model menu right away.
+    private func warmAgentModels() async {
+        let toWarm = profiles.all.compactMap { profile -> AgentCLI? in
+            guard profile.id != editedID,
+                  let cli = profile.agentCLI,
+                  cli.fixedModels == nil,
+                  AppSettings.cachedModels(for: cli) == nil
+            else { return nil }
+            return cli
+        }
+        guard !toWarm.isEmpty else { return }
+        await withTaskGroup(of: (AgentCLI, [AgentCLI.Model]?).self) { group in
+            for cli in toWarm {
+                group.addTask { (cli, await AgentCLI.Runner(cli).models()) }
+            }
+            for await (cli, models) in group {
+                if let models { AppSettings.saveCachedModels(models, for: cli) }
+            }
+        }
     }
 
     /// + and − under the list, as in the Mac's own lists. The + offers an empty profile, one
@@ -132,6 +155,7 @@ private struct ProfileRow: View {
         case .claude: return "Your Claude plan, through Claude Code" + (model.isEmpty ? "" : " · \(model)")
         case .opencode: return model.isEmpty ? "To be configured" : "Through OpenCode · \(model)"
         case .pi: return model.isEmpty ? "To be configured" : "Through Pi · \(model)"
+        case .antigravity: return "Your Google plan, through Antigravity" + (model.isEmpty ? "" : " · \(model)")
         case nil: return model.isEmpty ? "To be configured" : model
         }
     }
@@ -194,7 +218,10 @@ private struct ProfileEditor: View {
                 if isInUse {
                     Text("Used for Post-processing").foregroundStyle(.green)
                 } else {
-                    Button("Use for Post-processing", action: use)
+                    Button("Use for Post-processing") {
+                        guard saveKeyIfNeeded() else { return }
+                        use()
+                    }
                 }
             }
             if !isInUse {
@@ -345,8 +372,15 @@ private struct ProfileEditor: View {
     }
 
     private func saveKey() {
+        _ = saveKeyIfNeeded()
+    }
+
+    /// Saves a key pasted in the field, if any, before *Test Connection* or *Use for Post-processing*
+    /// runs so the user does not have to press *Save* first. Returns `false` only if saving failed.
+    @discardableResult
+    private func saveKeyIfNeeded() -> Bool {
         let key = newKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
+        guard !key.isEmpty else { return true }
         do {
             try Keychain.setAPIKey(key, for: profile.id)
             keySuffix = storedKeySuffix
@@ -354,8 +388,10 @@ private struct ProfileEditor: View {
             isReplacingKey = false
             keyError = nil
             test = nil
+            return true
         } catch {
             keyError = error.localizedDescription
+            return false
         }
     }
 
@@ -367,6 +403,7 @@ private struct ProfileEditor: View {
     }
 
     private func runTest() async {
+        guard saveKeyIfNeeded() else { return }
         isTesting = true
         defer { isTesting = false }
         let start = ContinuousClock.now

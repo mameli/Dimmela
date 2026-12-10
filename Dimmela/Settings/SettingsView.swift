@@ -80,7 +80,7 @@ private struct TranscriptionSettings: View {
             } header: {
                 Text("Speech model")
             } footer: {
-                Text("Parakeet runs on this Mac and recognizes Italian, English and 23 other European languages by itself. Each model is downloaded once from Hugging Face: no audio or text leaves the Mac. Only the chosen model stays in memory.")
+                Text("Cohere and Parakeet run on this Mac and detect the language by themselves. Each model is downloaded once from Hugging Face: no audio or text leaves the Mac. Only the chosen model stays in memory.")
                     .foregroundStyle(.secondary)
             }
             Section {

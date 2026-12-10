@@ -22,7 +22,7 @@ enum AppSettings {
     /// Set when the user closes the welcome window with Done.
     static let onboardingDoneKey = "onboardingDone"
     static let checkForUpdatesKey = "checkForUpdates"
-    /// A `SpeechModelChoice` raw value; v3 when missing.
+    /// A `SpeechModelChoice` raw value; Cohere Transcribe 2.0 Nano when missing.
     static let speechModelKey = "speechModel"
     /// Off unless the user turns it on: the Post-processing log holds what they dictate.
     static let keepsPostProcessingLogKey = "keepsPostProcessingLog"
@@ -144,5 +144,24 @@ enum AppSettings {
     /// The Modes found in the Mode sources now.
     static var availableModes: [Mode] {
         ModeCatalog.modes(in: modeSources.map { URL(fileURLWithPath: $0, isDirectory: true) })
+    }
+
+    private static let agentModelsCacheKey = "agentModelsCache"
+
+    /// The last model list read from each agent CLI, so the Model menu opens filled while the CLI
+    /// is asked again in the background.
+    static func cachedModels(for cli: AgentCLI) -> [AgentCLI.Model]? {
+        let cache = defaults.data(forKey: agentModelsCacheKey)
+            .flatMap { try? JSONDecoder().decode([String: [AgentCLI.Model]].self, from: $0) } ?? [:]
+        return cache[cli.rawValue]
+    }
+
+    static func saveCachedModels(_ models: [AgentCLI.Model], for cli: AgentCLI) {
+        var cache = defaults.data(forKey: agentModelsCacheKey)
+            .flatMap { try? JSONDecoder().decode([String: [AgentCLI.Model]].self, from: $0) } ?? [:]
+        cache[cli.rawValue] = models
+        if let data = try? JSONEncoder().encode(cache) {
+            defaults.set(data, forKey: agentModelsCacheKey)
+        }
     }
 }

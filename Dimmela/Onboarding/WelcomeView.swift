@@ -92,6 +92,14 @@ struct WelcomeView: View {
             .accessibilityElement()
             .accessibilityLabel(Text("Page \(page.rawValue + 1) of \(Page.allCases.count)"))
             Spacer()
+            if page == .tryIt || page == .modes {
+                Button("Skip") {
+                    isDone = true
+                    dismissWindow(id: Self.windowID)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+            }
             nextButton
         }
         .controlSize(.large)
@@ -332,6 +340,8 @@ private struct ModesPage: View {
     @AppStorage(AppSettings.defaultModeKey) private var defaultModeID = ""
     @AppStorage(AppSettings.providerProfilesKey) private var profiles = ProviderProfiles()
     @Environment(\.openSettings) private var openSettings
+    /// The coding agents installed and signed in on this Mac (`AgentCLI.ready`).
+    @State private var readyAgents: [AgentCLI] = []
 
     private var modes: [Mode] { AppSettings.lines(of: enabled).map(Mode.init(id:)) }
 
@@ -361,6 +371,17 @@ private struct ModesPage: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if !readyAgents.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Found on this Mac, signed in:")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 6) { agentButtons }
+                                VStack(alignment: .leading, spacing: 6) { agentButtons }
+                            }
+                        }
+                    }
                     Button("Set Up Post-processing…") {
                         SettingsTab.select(.postProcessing)
                         NSApplication.shared.activate()
@@ -371,10 +392,36 @@ private struct ModesPage: View {
             }
         }
         .padding(28)
+        .task {
+            readyAgents = await AgentCLI.ready(among: AgentCLI.allCases.map { AgentCLI.Runner($0) })
+        }
+    }
+
+    @ViewBuilder private var agentButtons: some View {
+        ForEach(readyAgents, id: \.self) { cli in
+            if profiles.selected?.agentCLI == cli {
+                Label(cli.name, systemImage: "checkmark.circle.fill")
+                    .font(.callout)
+                    .foregroundStyle(Brand.accent)
+            } else {
+                Button("Use \(cli.name)") { use(cli) }
+                    .controlSize(.small)
+            }
+        }
+    }
+
+    private func use(_ cli: AgentCLI) {
+        if let existing = profiles.all.first(where: { $0.agentCLI == cli }) {
+            profiles.selectedID = existing.id
+        } else {
+            let profile = cli.profile()
+            profiles.add(profile)
+            profiles.selectedID = profile.id
+        }
     }
 
     private var providerLine: String {
-        let options = "A provider key (OpenRouter, a model on this Mac) or a coding agent you already pay for (Claude Code, Codex, Copilot, OpenCode, Pi), in Settings › Post-processing."
+        let options = "A provider key (OpenRouter, a model on this Mac) or a coding agent you already pay for (Claude Code, Codex, Copilot, OpenCode, Pi, Antigravity), in Settings › Post-processing."
         guard let profile = profiles.selected else { return "Modes need an LLM. " + options }
         return "Modes go to \(profile.displayName) now. Only the text is sent. " + options
     }
@@ -422,7 +469,7 @@ private struct DetailsPage: View {
             PageHead(
                 eyebrow: "The small things",
                 title: "Built for dictating all day.",
-                subtitle: "Your voice never leaves your Mac: Parakeet runs on the Neural Engine. Only text is sent, and only to the provider you choose."
+                subtitle: "Your voice never leaves your Mac: speech recognition runs on the Neural Engine. Only text is sent, and only to the provider you choose."
             )
             Grid(horizontalSpacing: 10, verticalSpacing: 10) {
                 GridRow {

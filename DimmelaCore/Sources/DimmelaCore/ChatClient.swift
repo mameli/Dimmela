@@ -26,6 +26,10 @@ public struct ChatClient: Sendable {
         case emptyReply
         /// The model stopped at the length limit: the reply is cut in half.
         case truncated
+        /// Nothing answers at a server's address on this Mac (`host:port`): it is not running, or
+        /// not installed, since Dimmela does not install it. The program is named by its default
+        /// port, the only thing that tells them apart.
+        case localServerNotRunning(address: String, port: Int?)
 
         public var errorDescription: String? {
             switch self {
@@ -35,6 +39,12 @@ public struct ChatClient: Sendable {
                 "The provider returned no text."
             case .truncated:
                 "The model's reply was cut off by the length limit."
+            case .localServerNotRunning(let address, 11434):
+                "Nothing answers at \(address): Ollama is not open. Ollama is a separate app that Dimmela does not install: get it from ollama.com, open it, then try again."
+            case .localServerNotRunning(let address, 1234):
+                "Nothing answers at \(address): LM Studio's server is not running. Start it in LM Studio's Developer tab, then try again."
+            case .localServerNotRunning(let address, _):
+                "Nothing answers at \(address): the server on this Mac (llama.cpp, Ollama or LM Studio) is not running. Dimmela does not install it: start it, then try again."
             }
         }
 
@@ -102,7 +112,14 @@ public struct ChatClient: Sendable {
             while true {
                 let wait: Duration
                 do {
-                    let (data, response) = try await transport(request)
+                    let (data, response): (Data, HTTPURLResponse)
+        do {
+            (data, response) = try await transport(request)
+        } catch let error as URLError where error.code == .cannotConnectToHost {
+            // Refused: on this Mac that means no server, which the system's message does not say.
+            guard let host = baseURL.host(), Provider.loopbackHosts.contains(host.lowercased()) else { throw error }
+            throw Failure.localServerNotRunning(address: host + (baseURL.port.map { ":\($0)" } ?? ""), port: baseURL.port)
+        }
                     guard Self.passesByItself(status: response.statusCode), let pause = pauses.popFirst(),
                           case let asked = Self.retryAfter(response) ?? .zero, asked <= Self.longestRetryWait
                     else { return (data, response) }
@@ -144,7 +161,14 @@ public struct ChatClient: Sendable {
         let body = RequestBody(model: model, messages: messages, reasoning: reasoning, openRouter: Self.isOpenRouter(baseURL))
         request.httpBody = try ExtraParameters.applying(extra, to: JSONEncoder().encode(body))
 
-        let (data, response) = try await transport(request)
+        let (data, response): (Data, HTTPURLResponse)
+        do {
+            (data, response) = try await transport(request)
+        } catch let error as URLError where error.code == .cannotConnectToHost {
+            // Refused: on this Mac that means no server, which the system's message does not say.
+            guard let host = baseURL.host(), Provider.loopbackHosts.contains(host.lowercased()) else { throw error }
+            throw Failure.localServerNotRunning(address: host + (baseURL.port.map { ":\($0)" } ?? ""), port: baseURL.port)
+        }
         guard (200..<300).contains(response.statusCode) else {
             let refused = [400, 422].contains(response.statusCode)
             // The menu's level is not named when the Extra parameters replaced it: it was not sent.

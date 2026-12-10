@@ -18,6 +18,8 @@ struct AgentCLIRows: View {
     @State private var typesModel = false
     /// The executable Dimmela runs and its version, to tell two installs apart.
     @State private var install: (path: String, version: String?)?
+    /// Shown while the model list is being read for the first time (no cache yet).
+    @State private var isLoadingModels = false
 
     var body: some View {
         Text(description)
@@ -25,7 +27,10 @@ struct AgentCLIRows: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
             // On a row always there: the status row below is empty until the first check.
-            .task(id: cli) { await check() }
+            .task(id: cli) {
+                models = cli.fixedModels ?? AppSettings.cachedModels(for: cli)
+                await check(refreshModels: true)
+            }
             // Here, not in Advanced, which may be closed: a level the new model refuses would make
             // every Post-processing fail.
             .onChange(of: cli.reasoningLevels(for: provider.model, in: models), initial: true) { _, levels in
@@ -33,21 +38,24 @@ struct AgentCLIRows: View {
             }
             // Back from Terminal after the CLI's login.
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                Task { await check() }
+                Task { await check(refreshModels: false) }
             }
         if let groups = providerGroups {
             groupedModelMenu(groups)
         } else {
-            Picker("Model", selection: modelChoice) {
-                if cli.hasDefaultModel {
-                    Text("\(cli.name)'s default model").tag(ModelChoice.agentDefault)
-                } else if provider.model.isEmpty && !typesModel {
-                    Text("Choose a model").tag(ModelChoice.unset)
+            HStack {
+                Picker("Model", selection: modelChoice) {
+                    if cli.hasDefaultModel {
+                        Text("\(cli.name)'s default model").tag(ModelChoice.agentDefault)
+                    } else if provider.model.isEmpty && !typesModel {
+                        Text("Choose a model").tag(ModelChoice.unset)
+                    }
+                    ForEach(models ?? [], id: \.name) { model in
+                        Text(verbatim: model.name).tag(ModelChoice.named(model.name))
+                    }
+                    Text("Other…").tag(ModelChoice.other)
                 }
-                ForEach(models ?? [], id: \.name) { model in
-                    Text(verbatim: model.name).tag(ModelChoice.named(model.name))
-                }
-                Text("Other…").tag(ModelChoice.other)
+                if isLoadingModels { ProgressView().controlSize(.small) }
             }
         }
         if modelChoice.wrappedValue == .other {
@@ -76,21 +84,21 @@ struct AgentCLIRows: View {
         .textSelection(.enabled)
     }
 
-    /// What the agent does with the Transcript, and how long a Dictation waits for it: measured
-    /// with a short Italian Dictation and a small model (Takku's flags, November 2026).
+    /// Two lines: whose plan pays and where the Transcript goes, with no settings or tools kept.
     private var description: String {
-        let wait = "Each Dictation waits for a run of the CLI"
-        return switch cli {
+        switch cli {
         case .codex:
-            "Post-processing by the Codex CLI on this Mac, with the ChatGPT plan you signed in to it with: no key here. The Transcript goes to OpenAI under your plan's terms. Each request is a run of codex exec that keeps nothing and uses none of your Codex settings. \(wait): about 6 seconds, the slowest of the agents."
+            "Uses the ChatGPT plan you signed in to Codex with: no key here, about 6 s per Dictation. Sends the Transcript to OpenAI, with no tools and none of your Codex settings."
         case .copilot:
-            "Post-processing by the GitHub Copilot CLI on this Mac, with the Copilot plan you signed in to it with: no key here. Each Dictation costs premium requests of your plan, and the Transcript goes to GitHub and its model providers under your plan's terms. Each run keeps nothing and uses none of your Copilot settings. \(wait): 3 to 7 seconds."
+            "Uses your GitHub Copilot plan (costs premium requests): no key here, 3–7 s per Dictation. Sends the Transcript to GitHub and its providers, with no tools and none of your Copilot settings."
         case .claude:
-            "Post-processing by the Claude Code CLI on this Mac, with the Claude plan you signed in to it with: no key here. The Transcript goes to Anthropic under your plan's terms. Each run keeps nothing and uses none of your Claude Code settings. \(wait): about 3 seconds."
+            "Uses the Claude plan you signed in to Claude Code with: no key here, about 3 s per Dictation. Sends the Transcript to Anthropic, with no tools and none of your Claude Code settings."
         case .opencode:
-            "Post-processing by the OpenCode CLI on this Mac, with a plan you signed in to through it: no key here. The Transcript goes to the model's provider under your plan's terms. Each run uses none of your OpenCode settings, and Dimmela deletes its session afterwards. \(wait): 2 to 3 seconds."
+            "Uses a plan you signed in to through OpenCode: no key here, 2–3 s per Dictation. Uses none of your OpenCode settings, and deletes its session afterwards."
         case .pi:
-            "Post-processing by the Pi CLI on this Mac, with a plan you signed in to through it: no key here. The Transcript goes to the model's provider under your plan's terms. Each run keeps nothing and uses none of your extensions, skills or instructions. \(wait): 1 to 2 seconds."
+            "Uses a plan you signed in to through Pi: no key here, 1–2 s per Dictation. Uses no tools and none of your extensions, skills or instructions."
+        case .antigravity:
+            "Uses the Google plan you signed in to Antigravity (agy) with: no key here. Sends the Transcript to Google, with no tools and none of your Antigravity settings."
         }
     }
 
@@ -154,18 +162,44 @@ struct AgentCLIRows: View {
         }
     }
 
-    /// The agent's problem, read again when the user comes back from Terminal, and its models when
-    /// none are read yet or the problem changed (a list is a run of the CLI: Copilot's takes seconds).
-    private func check() async {
+    /// The agent's problem, version and models in parallel so the list appears as soon as the CLI
+    /// answers. Cached models stay visible while refreshing; on returning from another app, the
+    /// list is fetched again only when empty or the problem changed (Copilot's takes seconds).
+    private func check(refreshModels: Bool) async {
+        let showingLoading = models == nil && cli.fixedModels == nil
+        if showingLoading { isLoadingModels = true }
+        defer { if showingLoading { isLoadingModels = false } }
         // Looked up again: the user may have installed it elsewhere meanwhile.
         let executable = await cli.executable(refresh: true)
+        guard let executable else {
+            problem = AgentCLI.Failure.notInstalled(cli).localizedDescription
+            install = nil
+            models = nil
+            return
+        }
         let runner = AgentCLI.Runner(cli)
-        let unavailability = await runner.unavailability()
+        let shouldFetchModels = cli.fixedModels == nil && (refreshModels || models == nil)
+        async let problemTask = runner.unavailability()
+        async let versionTask = runner.version()
+        async let modelsTask: [AgentCLI.Model]? = shouldFetchModels ? runner.models() : nil
+
+        let unavailability = await problemTask
+        let version = await versionTask
         let changed = unavailability?.localizedDescription != problem
         problem = unavailability?.localizedDescription
-        let version = executable == nil ? nil : await runner.version()
-        install = executable.map { (path: ($0.path as NSString).abbreviatingWithTildeInPath, version: version) }
-        if unavailability != .notInstalled(cli) && (models == nil || changed) { models = await runner.models() }
+        install = (path: (executable.path as NSString).abbreviatingWithTildeInPath, version: version)
+
+        if let fixed = cli.fixedModels {
+            models = fixed
+        } else if shouldFetchModels {
+            if let fetched = await modelsTask {
+                models = fetched
+                AppSettings.saveCachedModels(fetched, for: cli)
+            }
+        } else if changed, let fetched = await runner.models() {
+            models = fetched
+            AppSettings.saveCachedModels(fetched, for: cli)
+        }
     }
 }
 

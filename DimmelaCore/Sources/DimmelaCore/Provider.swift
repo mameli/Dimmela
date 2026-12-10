@@ -52,7 +52,7 @@ public struct Provider: Codable, Equatable, Hashable, Sendable {
 
     /// Plain HTTP only towards this Mac: to any other machine, even on the local network, the
     /// key and the Transcript would travel readable.
-    private static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1", "[::1]"]
+    static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1", "[::1]"]
 
     /// A server on this Mac, by its address.
     public var isOnThisMac: Bool {

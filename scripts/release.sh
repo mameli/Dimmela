@@ -186,7 +186,7 @@ From 0.1.7 or earlier, once:
 
 With Homebrew: \`brew install --cask mameli/dimmela/dimmela\` (or \`brew upgrade --cask dimmela\`).
 
-Apple Silicon Mac, macOS 15 or later. Dimmela is notarized by Apple: it opens like any other app. At the first launch a window walks you through the permissions and downloads the speech model (about 490 MB).
+Apple Silicon Mac, macOS 15 or later. Dimmela is notarized by Apple: it opens like any other app. At the first launch a window walks you through the permissions and downloads the speech model (about 556 MB).
 NOTES
 
 # The cask points to this version's disk image. Pushed through gh, like the Release. Dimmela

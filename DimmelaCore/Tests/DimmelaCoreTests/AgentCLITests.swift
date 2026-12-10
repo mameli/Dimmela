@@ -79,9 +79,9 @@ struct AgentCLITests {
 
     @Test("a run that exits with an error and no events gives the last line it printed")
     func exitWithoutEvents() async throws {
-        let fake = try FakeCLI(.codex, [.init(pattern: "exec*", script: "echo 'Il rilascio slitta' >&2\necho 'error: unexpected argument --ephemeral' >&2\nexit 2")])
+        let fake = try FakeCLI(.codex, [.init(pattern: "exec*", script: "echo 'Il rilascio slitta' >&2\necho 'error: could not reach api.openai.com' >&2\nexit 2")])
 
-        await #expect(throws: AgentCLI.Failure.failed(.codex, "error: unexpected argument --ephemeral")) {
+        await #expect(throws: AgentCLI.Failure.failed(.codex, "error: could not reach api.openai.com")) {
             try await fake.runner().client(for: AgentCLI.codex.profile()).complete(Self.dictation)
         }
     }
@@ -198,6 +198,7 @@ struct AgentCLITests {
             "GH_ENTERPRISE_TOKEN": "ghe", "CODEX_SANDBOX": "seatbelt", "COPILOT_MODEL": "gpt-6.1-sol",
             "PI_SHARE_VIEWER_URL": "https://example.com",
             "OPENCODE_CONFIG": "/Users/x/.config/opencode/opencode.json",
+            "AGY_CLI_CONFIG": "/Users/x/.gemini/agy.json", "ANTIGRAVITY_HOME": "/Users/x/.agy", "GEMINI_API_KEY": "sk-gem",
         ]
         var profile = cli.profile()
         profile.provider.model = "provider/model"
@@ -209,7 +210,12 @@ struct AgentCLITests {
             #expect(run.environment[name] == nil, "\(name) reached \(cli.name)")
         }
         #expect(run.environment["LANG"] == "it_IT.UTF-8")
-        #expect(run.environment["PATH"]?.hasPrefix(fake.executable.deletingLastPathComponent().path + ":/opt/homebrew/bin") == true)
+        let expectedPath = fake.executable.deletingLastPathComponent().path + ":/opt/homebrew/bin"
+        if cli == .antigravity {
+            #expect(run.environment["PATH"]?.contains(":" + expectedPath) == true)
+        } else {
+            #expect(run.environment["PATH"]?.hasPrefix(expectedPath) == true)
+        }
     }
 
     @Test("where the user keeps an agent's sign-in, when they moved it, still reaches the CLI")
@@ -631,31 +637,49 @@ struct AgentCLITests {
 
     // MARK: - Sign-in
 
-    @Test("a signed-out CLI says so before any run; Copilot cannot tell")
+    @Test("a signed-out CLI says so before any run")
     func signedOut() async throws {
         let codex = try FakeCLI(.codex, [.init(pattern: "login status", script: "echo 'Not logged in' >&2\nexit 1")])
         let claude = try FakeCLI(.claude, [.init(pattern: "auth status", script: FakeCLI.prints(#"{"loggedIn":false,"authMethod":"none"}"#, exit: 1))])
         let openCode = try FakeCLI(.opencode, [.init(pattern: "auth list --standalone*", script: FakeCLI.prints("[]"))])
+        let antigravity = try FakeCLI(.antigravity, [.init(pattern: "models", script: "echo 'Please sign in first.' >&2\nexit 1")])
         let copilot = try FakeCLI(.copilot, [])
+        let emptyHome = FileManager.default.temporaryDirectory.appending(path: "dimmela-empty-copilot-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: emptyHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: emptyHome) }
 
         #expect(await codex.runner().unavailability() == .notSignedIn(.codex))
         #expect(await claude.runner().unavailability() == .notSignedIn(.claude))
         #expect(await openCode.runner().unavailability() == .notSignedIn(.opencode))
-        #expect(await copilot.runner().unavailability() == nil)
+        #expect(await antigravity.runner().unavailability() == .notSignedIn(.antigravity))
+        #expect(await copilot.runner(environment: ["HOME": emptyHome.path]).unavailability() == .notSignedIn(.copilot))
         #expect(copilot.calls.isEmpty)
     }
 
-    @Test("a signed-in CLI has no problem")
+    @Test("a signed-in CLI has no problem, and ready() returns those with a default model")
     func signedIn() async throws {
         let codex = try FakeCLI(.codex, [.init(pattern: "login status", script: "echo 'Logged in using ChatGPT'")])
         let claude = try FakeCLI(.claude, [.init(pattern: "auth status", script: FakeCLI.prints(#"{"loggedIn":true,"authMethod":"claude.ai"}"#))])
         let openCode = try FakeCLI(.opencode, [.init(pattern: "auth list --standalone*", script: FakeCLI.prints("""
             [{"id":"openrouter","name":"OpenRouter","connections":[{"type":"credential","id":"cred_1","label":"OpenRouter","method":"key"}]}]
             """))])
+        let antigravity = try FakeCLI(.antigravity, [.init(pattern: "models", script: FakeCLI.prints("gemini-4-neon-low\tGemini 4 Neon Low"))])
+        let copilot = try FakeCLI(.copilot, [])
+        let copilotHome = FileManager.default.temporaryDirectory.appending(path: "dimmela-copilot-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: copilotHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: copilotHome) }
+        try #"{"loggedInUsers":[{"login":"mameli"}]}"#.write(to: copilotHome.appending(path: "config.json"), atomically: true, encoding: .utf8)
 
         #expect(await codex.runner().unavailability() == nil)
         #expect(await claude.runner().unavailability() == nil)
         #expect(await openCode.runner().unavailability() == nil)
+        #expect(await antigravity.runner().unavailability() == nil)
+        #expect(await copilot.runner(environment: ["COPILOT_HOME": copilotHome.path]).unavailability() == nil)
+        let ready = await AgentCLI.ready(among: [
+            codex.runner(), claude.runner(), openCode.runner(),
+            antigravity.runner(), copilot.runner(environment: ["COPILOT_HOME": copilotHome.path]),
+        ])
+        #expect(ready == [.codex, .copilot, .claude, .antigravity])
     }
 
     // MARK: - Models
@@ -699,8 +723,52 @@ struct AgentCLITests {
     func fixedModels() async throws {
         let claude = try FakeCLI(.claude, [])
 
-        #expect(await claude.runner().models()?.map(\.name) == ["claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"])
+        #expect(await claude.runner().models()?.map(\.name) == ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"])
         #expect(claude.calls.isEmpty)
+    }
+
+    @Test("Antigravity runs in an empty home with Dimmela's agent, JSON stdin, and parses models with levels")
+    func antigravityRunAndModels() async throws {
+        let reply = """
+            {"event":"init","init":{"model":"gemini-4-neon"}}
+            {"event":"result","result":{"status":"SUCCESS","response":"Ciao mondo.","usage":{"input_tokens":12,"output_tokens":3}}}
+            """
+        let fake = try FakeCLI(.antigravity, [
+            .init(pattern: "models", script: FakeCLI.prints("""
+                gemini-4-neon-low\tGemini 4 Neon (Low)
+                gemini-4-neon-high\tGemini 4 Neon (High)
+                gemini-4-orchestrator\tOrchestrator
+                """)),
+            .init(pattern: "*--agent dimmela*", script: FakeCLI.prints(reply)),
+        ])
+
+        let models = try #require(await fake.runner().models())
+        #expect(models == [AgentCLI.Model("gemini-4-neon", reasoning: [.low, .high])])
+        #expect(AgentCLI.antigravity.reasoningLevels(for: "gemini-4-neon", in: models) == [.low, .high])
+        #expect(AgentCLI.antigravity.reasoningLevels(for: "gemini-4-neon-high", in: models) == [])
+
+        let text = try await fake.runner().client(for: AgentCLI.antigravity.profile()).complete(Self.dictation)
+        #expect(text == "Ciao mondo.")
+        let run = try #require(fake.calls.last)
+        #expect(run.arguments.contains("--input-format"))
+        #expect(run.arguments.contains("--effort"))
+        #expect(run.value(after: "--effort") == "low")
+        #expect(run.input.contains("\"event\":\"user\""))
+    }
+
+    @Test("an agent CLI that refuses an option says to update it and Dimmela, skipping --help hints")
+    func unknownOption() async throws {
+        let fake = try FakeCLI(.codex, [.init(pattern: "*", script: """
+            echo "error: unexpected argument '--foo' found" >&2
+            echo "" >&2
+            echo "Usage: codex exec [OPTIONS]" >&2
+            echo "For more information, try '--help'." >&2
+            exit 2
+            """)])
+
+        await #expect(throws: AgentCLI.Failure.unknownOption(.codex, "error: unexpected argument '--foo' found")) {
+            try await fake.runner().client(for: AgentCLI.codex.profile()).complete(Self.dictation)
+        }
     }
 
     @Test("Copilot lists the chat models the user's plan has, read from the catalog in its log, without asking any model; its auto is Default")
@@ -734,14 +802,14 @@ struct AgentCLITests {
         #expect(AgentCLI.copilot.reasoningLevels(for: "gpt-6-luna", in: models) == Provider.ReasoningEffort.allCases)
     }
 
-    @Test("new Profiles are light on the plan: Codex Low, Claude Code and Pi Off, Copilot and OpenCode the agent's own", arguments: AgentCLI.allCases)
+    @Test("new Profiles are light on the plan: Codex and Antigravity Low, Claude Code and Pi Off, Copilot and OpenCode the agent's own", arguments: AgentCLI.allCases)
     func newProfile(cli: AgentCLI) {
         let profile = cli.profile()
 
         #expect(profile.agentCLI == cli)
         #expect(!profile.provider.isOnThisMac)
         #expect(profile.provider.model.isEmpty)
-        #expect(profile.provider.reasoning == [AgentCLI.codex: .low, .claude: .off, .pi: .off][cli])
+        #expect(profile.provider.reasoning == [AgentCLI.codex: .low, .antigravity: .low, .claude: .off, .pi: .off][cli])
     }
 
     /// The process the fake CLI's run is, once it started.

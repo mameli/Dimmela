@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+Cohere Transcribe 2.0 Nano as the default speech model, Antigravity as a coding agent, and faster, clearer Settings.
+
+- **Cohere Transcribe 2.0 Nano** (556 MB, through FluidAudio 0.18.6): the new default speech model for new installs. It detects the language automatically across 14 languages (including Italian and English) and drops fillers and repetitions. Macs that already have Parakeet v3 downloaded keep it until switched in Settings › Transcription; interrupted downloads now resume instead of starting over.
+- **Antigravity (`agy`)** in Settings › Post-processing › **+**: use your Google plan like the other coding agents, in an isolated home with no tools and none of your Antigravity settings.
+- **Faster agent CLI model menus**: Settings opens with the last cached model list while refreshing in the background in parallel with the CLI check, pre-warms other agent profiles, and shows a spinner on first load.
+- **Claude Code** offers `claude-fable-5-2` in its model list; **GitHub Copilot** now detects when it is signed out from its settings file.
+- **Clearer errors**: a local server that is not running names Ollama, LM Studio or llama.cpp by port and says Dimmela does not install it; an agent CLI that fails shows its own error line (skipping `--help` hints) and tells you to update it and Dimmela when it does not know an option.
+- **Settings and welcome tour**: pasting an API key and clicking *Test Connection* or *Use for Post-processing* saves it automatically; the welcome tour's Modes step discovers signed-in coding agents and offers each with one click, and adds a *Skip* button after setup.
+
 ## 0.2.2
 
 Faster Dictations with Pi, and an overlay that goes away sooner.
