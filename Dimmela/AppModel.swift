@@ -66,8 +66,12 @@ final class AppModel {
             vocabulary: { AppSettings.vocabulary },
             history: history,
             chatClients: {
-                AppSettings.providerProfiles.chain.map { profile in
-                    NamedChatClient(name: profile.displayName) { try ChatClient.configured(profile) }
+                let chain = AppSettings.providerProfiles.chain
+                return chain.enumerated().map { index, profile in
+                    let timeout: Duration = index < chain.count - 1
+                        ? DictationBoundaries.fallbackAttemptTimeout
+                        : AgentCLI.Runner.timeout
+                    return NamedChatClient(name: profile.displayName) { try ChatClient.configured(profile, timeout: timeout) }
                 }
             },
             recordPostProcessing: { record in

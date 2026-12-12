@@ -31,7 +31,7 @@ extension AgentCLI {
             case .notSignedIn(let cli):
                 "\(cli.name) is not signed in: run \(cli.signInCommand) in Terminal, then try again."
             case .timedOut(let cli):
-                "\(cli.name) did not answer within \(Int(Runner.timeout / .seconds(1))) seconds."
+                "\(cli.name) did not answer in time."
             case .emptyReply(let cli):
                 "\(cli.name) finished without writing anything."
             case .noModel(let cli):

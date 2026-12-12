@@ -1,5 +1,6 @@
 import DimmelaCore
 import Foundation
+import os
 import Testing
 
 @MainActor
@@ -110,6 +111,31 @@ struct FallbackTests {
         #expect(fake.pasted == ["Ciao, sto provando Dimmela. "])
         #expect(fake.problems == [.postProcessingFailed("The provider answered with error 401: overloaded")])
         #expect(fake.records.map(\.profile) == ["OpenRouter", "Mistral", "Ollama"])
+    }
+
+    @Test("a timeout falls back at once, with no Retry, and the fallback attempt timeout fits inside the budget")
+    func timeoutFallsBack() async {
+        withMode()
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let timeoutClient = ChatClient(baseURL: URL(string: "https://example.com/v1")!, apiKey: "k", model: "m") { _ in
+            attempts.withLock { $0 += 1 }
+            throw URLError(.timedOut)
+        }
+        fake.inUse = NamedChatClient(name: "OpenRouter") { timeoutClient }
+        let mistral = StubTransport()
+        mistral.reply = "Dalla riserva."
+        fake.fallbacks = [("Mistral", mistral)]
+        let controller = fake.controllerWired()
+
+        await dictate(controller)
+
+        #expect(attempts.withLock { $0 } == 1)
+        #expect(mistral.requests.count == 1)
+        #expect(fake.pasted == ["Dalla riserva. "])
+        #expect(fake.problems == [.postProcessingFellBack(
+            failed: "OpenRouter", detail: String(describing: URLError(.timedOut) as any Error), answeredBy: "Mistral"
+        )])
+        #expect(DictationBoundaries.fallbackAttemptTimeout < DictationBoundaries.defaultFallbackBudget)
     }
 
     @Test("past the time budget no fallback is started")

@@ -37,7 +37,7 @@ A named Provider set up in Settings, with its API key in the Keychain. The user 
 _Avoid_: preset (that is a ready-made starting point for a profile), account
 
 **Fallback** (`isFallback`):
-A Provider profile marked to be tried, in the list's order, when the profile in use still fails after its Retries. Only within 20 seconds of the start of Post-processing; then the Transcript is pasted.
+A Provider profile marked to be tried, in the list's order, when the profile in use still fails after its Retries (or does not answer within 15 seconds when a fallback follows). Only within 20 seconds of the start of Post-processing; then the Transcript is pasted.
 _Avoid_: backup, failover
 
 **Retry**:

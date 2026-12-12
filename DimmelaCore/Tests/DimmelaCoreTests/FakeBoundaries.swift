@@ -23,7 +23,7 @@ final class FakeBoundaries {
     var inUse: NamedChatClient?
     /// No profile at all, as when the user removed every one.
     var hasNoProfile = false
-    var fallbackBudget: Duration = .seconds(20)
+    var fallbackBudget: Duration = DictationBoundaries.defaultFallbackBudget
     /// The pauses before a request was sent again, recorded instead of waited.
     let pauses = Pauses()
     let historyFolder = TemporaryFolder()

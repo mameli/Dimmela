@@ -30,7 +30,7 @@ struct PostProcessingSettings: View {
             } header: {
                 Text("Provider profiles")
             } footer: {
-                Text("Any OpenAI-compatible server, or a coding agent you already pay for. Post-processing uses the profile marked In use; if it still fails after asking again, the profiles marked Fallback are tried in this order, drag to reorder. After 20 seconds no other profile is tried and the Transcript is pasted.")
+                Text("Any OpenAI-compatible server, or a coding agent you already pay for. Post-processing uses the profile marked In use; if it still fails after asking again or does not answer within 15 seconds, the profiles marked Fallback are tried in this order, drag to reorder. After 20 seconds no other profile is tried and the Transcript is pasted.")
                     .foregroundStyle(.secondary)
             }
 

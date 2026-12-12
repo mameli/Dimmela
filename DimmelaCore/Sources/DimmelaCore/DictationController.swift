@@ -57,6 +57,12 @@ public struct DictationBoundaries {
     public var vocabulary: @MainActor () -> Vocabulary
     /// The Provider profiles to try, in order: the one in use, then the fallback ones.
     public var chatClients: @MainActor () -> [NamedChatClient]
+    /// Default time from the start of Post-processing within which a fallback profile may start.
+    public static let defaultFallbackBudget: Duration = .seconds(20)
+    /// Per-request timeout when another fallback profile follows: short enough to leave room for
+    /// the fallback within `defaultFallbackBudget`.
+    public static let fallbackAttemptTimeout: Duration = .seconds(15)
+
     /// A fallback profile is tried only if Post-processing started less than this long ago.
     public var fallbackBudget: Duration
     /// Where completed Dictations are kept.
@@ -81,7 +87,7 @@ public struct DictationBoundaries {
         vocabulary: @escaping @MainActor () -> Vocabulary,
         history: History,
         chatClients: @escaping @MainActor () -> [NamedChatClient],
-        fallbackBudget: Duration = .seconds(20),
+        fallbackBudget: Duration = DictationBoundaries.defaultFallbackBudget,
         recordPostProcessing: @escaping @MainActor (PostProcessingRecord) -> Void = { _ in },
         retryWaits: [Duration] = ChatClient.retryWaits,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }

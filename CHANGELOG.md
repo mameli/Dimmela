@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+Faster, reliable Fallback when the active provider times out.
+
+- **Fallback on timeout**: a profile that has a Fallback after it now times out after 15 seconds instead of 30 (including slow-dripping responses), so the Fallback actually starts within the 20-second budget instead of being skipped and pasting the raw Transcript. The last profile in the chain, or a single profile with no Fallback, keeps the 30-second timeout.
+
 ## 0.3.0
 
 Cohere Transcribe 2.0 Nano as the default speech model, Antigravity as a coding agent, and faster, clearer Settings.
