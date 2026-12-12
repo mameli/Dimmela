@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2
+
+FluidAudio 0.18.7: flat memory across Dictations with Cohere Transcribe 2.0 Nano, lower CPU usage, and fixes for Cohere and Parakeet.
+
+- **FluidAudio 0.18.7**:
+  - **Cohere Transcribe 2.0 Nano**: repeated Dictations keep a flat memory footprint instead of growing over time, KV caches stay in ping-pong IOSurface buffers (about 30% less CPU time on long audio), and newly downloaded 2.0 models use the fixed export that avoids garbled output on some Neural Engines (such as M2 Pro on macOS 15.6). Word timestamp heads are kept off since Dimmela does not need them.
+  - **Parakeet**: improved seam-gap repair so utterances near chunk boundaries are less likely to be dropped.
+
 ## 0.3.1
 
 Faster, reliable Fallback when the active provider times out.

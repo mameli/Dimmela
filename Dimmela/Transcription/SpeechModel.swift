@@ -234,7 +234,8 @@ final class SpeechModel {
                 encoderDir: model.folder,
                 decoderDir: model.folder,
                 vocabDir: model.folder,
-                model: cohereModel
+                model: cohereModel,
+                wordTimestamps: false
             )
             engine = .cohere(CoherePipeline(), models)
         }
