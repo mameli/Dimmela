@@ -37,8 +37,20 @@ enum Keychain {
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 
+    static func hasAPIKey(for profile: UUID) -> Bool {
+        guard let key = apiKey(for: profile) else { return false }
+        return !key.isEmpty
+    }
+
     static func deleteAPIKey(for profile: UUID) {
         SecItemDelete(baseQuery(account: profile.uuidString) as CFDictionary)
+    }
+
+    static func deleteAPIKeyThrowing(for profile: UUID) throws {
+        let status = SecItemDelete(baseQuery(account: profile.uuidString) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError(status: status)
+        }
     }
 
     private static func read(account: String) -> String? {

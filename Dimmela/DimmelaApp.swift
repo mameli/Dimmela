@@ -16,6 +16,11 @@ struct DimmelaApp: App {
             SettingsView(model: delegate.model)
         }
 
+        Window("History", id: HistoryWindowView.windowID) {
+            HistoryWindowView(model: delegate.model)
+        }
+        .restorationBehavior(.disabled)
+
         Window("Welcome to Dimmela", id: WelcomeView.windowID) {
             WelcomeView(model: delegate.model)
         }
@@ -38,22 +43,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 private struct MenuContent: View {
     let model: AppModel
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     @AppStorage(AppSettings.enabledModesKey) private var enabled = ""
+    @AppStorage(AppSettings.defaultModeKey) private var defaultModeID = ""
+
+    private var modes: [Mode] {
+        AppSettings.lines(of: enabled).map(Mode.init(id:))
+    }
+
+    private var currentDefaultMode: Mode? {
+        guard !defaultModeID.isEmpty else { return nil }
+        return modes.first { $0.id == defaultModeID }
+    }
 
     var body: some View {
         Text(status)
+        if let undelivered = model.undeliveredResult {
+            Button("Copy Undelivered Result") {
+                model.copyUndeliveredResult()
+            }
+            Text(undelivered.reason)
+        }
         if !model.accessibilityGranted {
             Button("Allow Accessibility…") { model.requestAccessibility() }
         }
         if model.microphonePermission == .denied || model.microphonePermission == .restricted {
             Button("Allow the Microphone…") { model.openMicrophoneSettings() }
         }
+        Menu("Mode: \(currentDefaultMode?.name ?? "Transcript only")") {
+            Button {
+                defaultModeID = ""
+            } label: {
+                if currentDefaultMode == nil {
+                    Label("Transcript only", systemImage: "checkmark")
+                } else {
+                    Text("Transcript only")
+                }
+            }
+            if !modes.isEmpty {
+                Divider()
+                ForEach(modes) { mode in
+                    Button {
+                        defaultModeID = mode.id
+                    } label: {
+                        if currentDefaultMode == mode {
+                            Label(mode.name, systemImage: "checkmark")
+                        } else {
+                            Text(mode.name)
+                        }
+                    }
+                }
+            }
+        }
         Divider()
         if !model.history.entries.isEmpty {
             Menu("History") {
-                ForEach(model.history.entries) { entry in
-                    HistoryMenu(model: model, entry: entry, modes: AppSettings.lines(of: enabled).map(Mode.init(id:)))
+                Button("Open History…") {
+                    NSApplication.shared.activate()
+                    openWindow(id: HistoryWindowView.windowID)
                 }
+                Divider()
+                ForEach(model.history.entries) { entry in
+                    HistoryMenu(model: model, entry: entry, modes: modes)
+                }
+            }
+        } else {
+            Button("Open History…") {
+                NSApplication.shared.activate()
+                openWindow(id: HistoryWindowView.windowID)
             }
         }
         // Holding ⌥ copies the Transcript instead, before Post-processing.
@@ -67,7 +124,6 @@ private struct MenuContent: View {
             }
             .disabled(model.history.entries.isEmpty)
         }
-        let modes = AppSettings.lines(of: enabled).map(Mode.init(id:))
         if !model.history.entries.isEmpty, !modes.isEmpty {
             // One click when the provider failed and the Transcript was pasted instead.
             if let mode = model.lastDictationMode {
@@ -103,9 +159,9 @@ private struct MenuContent: View {
         case .failed(let detail): "Speech model unavailable: \(detail)"
         case .ready:
             switch model.controller.phase {
-            case .idle: "Ready: hold or tap fn+Space to dictate"
-            case .recording: "Listening…"
-            case .processing: "Transcribing…"
+            case .idle: "Ready · fn Space"
+            case .recording: model.controller.isLocked ? "Listening (Locked)…" : "Listening…"
+            case .processing: model.controller.processingStatusText
             }
         }
     }

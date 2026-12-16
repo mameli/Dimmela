@@ -16,6 +16,54 @@ public struct Vocabulary: Equatable, Sendable {
         }
     }
 
+    /// Precomputed matcher and prompt block, built once per `Vocabulary` instance so repeated
+    /// `correct(_:)` calls and Post-processing requests never recompile the regex.
+    private final class Prepared: Sendable {
+        let termFor: [String: String]
+        let regex: NSRegularExpression?
+        let promptBlock: String?
+
+        init(entries: [Entry]) {
+            var termFor: [String: String] = [:]
+            for entry in entries {
+                for variant in entry.variants { termFor[variant.lowercased()] = entry.term }
+            }
+            self.termFor = termFor
+
+            let alternatives = termFor.keys.sorted { $0.count > $1.count }
+                .map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")
+            // Letters and digits next to a variant stop the match: whole words only.
+            if !alternatives.isEmpty {
+                self.regex = try? NSRegularExpression(
+                    pattern: "(?<![\\p{L}\\p{N}])(?:\(alternatives))(?![\\p{L}\\p{N}])",
+                    options: .caseInsensitive
+                )
+            } else {
+                self.regex = nil
+            }
+
+            if entries.isEmpty {
+                self.promptBlock = nil
+            } else {
+                let lines = entries.map { entry in
+                    var line = "- \(entry.term)"
+                    if let description = entry.description { line += ": \(description)" }
+                    if !entry.variants.isEmpty {
+                        line += " (may be written as \(entry.variants.map { "\"\($0)\"" }.joined(separator: ", ")))"
+                    }
+                    return line
+                }
+                self.promptBlock = """
+                    Vocabulary, names and technical terms the speaker uses:
+                    \(lines.joined(separator: "\n"))
+                    The Transcript comes from automatic speech recognition and may spell them wrong. \
+                    Use the Vocabulary and the context to write them right, but correct a word only when you are sure; \
+                    otherwise leave it as it is.
+                    """
+            }
+        }
+    }
+
     /// How to write entries. The examples sit inside lines of text, so nothing in it counts until
     /// the user adds list items.
     public static let example = """
@@ -29,6 +77,7 @@ public struct Vocabulary: Equatable, Sendable {
     public static let fileTemplate = "# Vocabulary\n\n\(example)\n\n"
 
     public let entries: [Entry]
+    private let prepared: Prepared
 
     public init(text: String) {
         var seenTerms = Set<String>()
@@ -44,6 +93,11 @@ public struct Vocabulary: Equatable, Sendable {
             entries.append(Entry(term: term, variants: kept, description: description?.isEmpty == true ? nil : description))
         }
         self.entries = entries
+        self.prepared = Prepared(entries: entries)
+    }
+
+    public static func == (lhs: Vocabulary, rhs: Vocabulary) -> Bool {
+        lhs.entries == rhs.entries
     }
 
     /// The first terms read from the file, then how many more: "Jira, Claude, OpenRouter, Handy
@@ -60,41 +114,14 @@ public struct Vocabulary: Equatable, Sendable {
 
     /// What Post-processing adds after the Mode's instructions: the terms with their
     /// description and variants, and the rule for using them. `nil` if there are no entries.
-    var promptBlock: String? {
-        guard !entries.isEmpty else { return nil }
-        let lines = entries.map { entry in
-            var line = "- \(entry.term)"
-            if let description = entry.description { line += ": \(description)" }
-            if !entry.variants.isEmpty {
-                line += " (may be written as \(entry.variants.map { "\"\($0)\"" }.joined(separator: ", ")))"
-            }
-            return line
-        }
-        return """
-            Vocabulary, names and technical terms the speaker uses:
-            \(lines.joined(separator: "\n"))
-            The Transcript comes from automatic speech recognition and may spell them wrong. \
-            Use the Vocabulary and the context to write them right, but correct a word only when you are sure; \
-            otherwise leave it as it is.
-            """
-    }
+    public var promptBlock: String? { prepared.promptBlock }
 
     /// Replaces every known variant with its term, whatever its case, whole words only. One pass
     /// with all the variants, longest first, so the longest one wins and a replacement is never
     /// replaced again (ADR 0003).
-    func correct(_ text: String) -> String {
-        var termFor: [String: String] = [:]
-        for entry in entries {
-            for variant in entry.variants { termFor[variant.lowercased()] = entry.term }
-        }
-        let alternatives = termFor.keys.sorted { $0.count > $1.count }
-            .map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")
-        // Letters and digits next to a variant stop the match: whole words only.
-        guard !alternatives.isEmpty,
-              let regex = try? NSRegularExpression(
-                  pattern: "(?<![\\p{L}\\p{N}])(?:\(alternatives))(?![\\p{L}\\p{N}])", options: .caseInsensitive
-              )
-        else { return text }
+    public func correct(_ text: String) -> String {
+        guard let regex = prepared.regex else { return text }
+        let termFor = prepared.termFor
 
         var output = ""
         var cursor = text.startIndex
@@ -116,5 +143,54 @@ public struct Vocabulary: Equatable, Sendable {
             text[..<index].trimmingCharacters(in: .whitespaces),
             text[text.index(after: index)...].trimmingCharacters(in: .whitespaces)
         )
+    }
+}
+
+/// Reads and caches a `Vocabulary` from a file, reusing the compiled matcher and prompt block
+/// whenever the file's content is unchanged. Edits, atomic replacements, and removals take effect
+/// on the next `load()`. Unreadable files throw instead of silently substituting outdated terms.
+public final class VocabularyStore: @unchecked Sendable {
+    private let url: URL
+    private let lock = NSLock()
+    private var cachedText: String?
+    private var cachedVocabulary = Vocabulary(text: "")
+    /// Number of times a non-empty Vocabulary was compiled from new content (useful for tests).
+    public private(set) var compileCount = 0
+
+    public init(url: URL) {
+        self.url = url
+    }
+
+    public func load() throws -> Vocabulary {
+        let path = url.path(percentEncoded: false)
+        guard FileManager.default.fileExists(atPath: path) else {
+            return lock.withLock {
+                if cachedText != nil {
+                    cachedText = nil
+                    cachedVocabulary = Vocabulary(text: "")
+                }
+                return cachedVocabulary
+            }
+        }
+        let text: String
+        do {
+            text = try String(contentsOf: url, encoding: .utf8)
+        } catch {
+            lock.withLock {
+                cachedText = nil
+                cachedVocabulary = Vocabulary(text: "")
+            }
+            throw error
+        }
+        return lock.withLock {
+            if cachedText == text {
+                return cachedVocabulary
+            }
+            let compiled = Vocabulary(text: text)
+            cachedText = text
+            cachedVocabulary = compiled
+            compileCount += 1
+            return compiled
+        }
     }
 }

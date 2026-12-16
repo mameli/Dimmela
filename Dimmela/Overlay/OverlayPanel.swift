@@ -11,7 +11,7 @@ final class OverlayPanel {
     private let panel: NSPanel
     /// Room for the pill and, above it, the list of nine Modes; the empty part is transparent
     /// and lets clicks through.
-    private static let size = NSSize(width: 340, height: 360)
+    private static let size = NSSize(width: 360, height: 360)
 
     init(controller: DictationController) {
         self.controller = controller
@@ -59,6 +59,8 @@ final class OverlayPanel {
 private struct OverlayView: View {
     let controller: DictationController
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         VStack(spacing: 8) {
             Spacer(minLength: 0)
@@ -70,31 +72,56 @@ private struct OverlayView: View {
         }
         .padding(.bottom, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.easeOut(duration: 0.12), value: controller.isModeListVisible)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: controller.isModeListVisible)
     }
 
     private var pill: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             if controller.phase == .processing {
                 PulsingDots()
+                Text(controller.processingStatusText)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             } else {
-                LevelBars(level: controller.level)
+                LevelBars(level: controller.level, scale: 0.8)
+                if controller.isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .accessibilityLabel("Locked")
+                }
+                Text(controller.mode?.name ?? "Transcript")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let startedAt = controller.recordingStartedAt {
+                    RecordingTimerText(startedAt: startedAt)
+                }
             }
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white)
-                .lineLimit(1)
         }
+        .padding(.horizontal, 12)
+        .frame(height: 30)
+        .background(Capsule().fill(.black.opacity(0.84)))
+        .overlay(Capsule().strokeBorder(.white.opacity(0.14)))
         .padding(.horizontal, 16)
-        .frame(height: 36)
-        .background(Capsule().fill(.black.opacity(0.82)))
-        .overlay(Capsule().strokeBorder(.white.opacity(0.12)))
     }
+}
 
-    /// The Mode, then the fallback profile and the Retry when there are: "Clean · Mistral · retrying…".
-    private var title: String {
-        [controller.mode?.name ?? "Transcript", controller.fallbackProfile, controller.retries > 0 ? "retrying…" : nil]
-            .compactMap { $0 }.joined(separator: " · ")
+/// Shows elapsed recording time (`MM:SS`, or `H:MM:SS` beyond an hour) only while mounted.
+private struct RecordingTimerText: View {
+    let startedAt: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: startedAt, by: 1.0)) { context in
+            Text(DictationController.formatElapsed(context.date.timeIntervalSince(startedAt)))
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.75))
+                .fixedSize()
+        }
     }
 }
 

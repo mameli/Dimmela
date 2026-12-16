@@ -2,82 +2,135 @@ import AppKit
 import DimmelaCore
 import SwiftUI
 
-/// Settings › Post-processing: the Provider profiles, the editor of the one chosen in the list,
-/// and the Post-processing log.
+/// Settings › Post-processing: separates the Provider profile list (showing the active profile
+/// and numbered Fallback order) from the profile editor, with confirmed removal and settings-bound
+/// Test Connection results.
 struct PostProcessingSettings: View {
     @AppStorage(AppSettings.providerProfilesKey) private var profiles = ProviderProfiles()
-    /// The profile open in the editor, not necessarily the one in use.
-    @State private var editedID: UUID?
+    /// Highlighted row in the list (keyboard or pointer).
+    @State private var selectedRowID: UUID?
+    /// When non-nil, the dedicated editor view is open for this profile (without activating it).
+    @State private var editingID: UUID?
     @State private var showsAdvanced = false
+    @State private var pendingRemoval: ProviderProfile?
+    @State private var removalError: String?
 
     var body: some View {
+        Group {
+            if let editingID, let index = profiles.all.firstIndex(where: { $0.id == editingID }) {
+                editorScreen(index: index)
+            } else {
+                listScreen
+            }
+        }
+        .onAppear {
+            if let current = editingID, !profiles.all.contains(where: { $0.id == current }) {
+                editingID = nil
+            }
+            if selectedRowID == nil || !profiles.all.contains(where: { $0.id == selectedRowID }) {
+                selectedRowID = profiles.selected?.id
+            }
+        }
+        .task { await warmAgentModels() }
+        .alert(
+            "Remove \"\(pendingRemoval?.displayName ?? "Profile")\"?",
+            isPresented: Binding(
+                get: { pendingRemoval != nil },
+                set: { if !$0 { pendingRemoval = nil } }
+            ),
+            presenting: pendingRemoval
+        ) { profile in
+            Button("Remove", role: .destructive) {
+                pendingRemoval = nil
+                confirmRemove(profile)
+            }
+            Button("Cancel", role: .cancel) {
+                pendingRemoval = nil
+            }
+        } message: { profile in
+            Text(removalMessage(for: profile))
+        }
+        .alert(
+            "Could not remove Provider profile",
+            isPresented: Binding(get: { removalError != nil }, set: { if !$0 { removalError = nil } })
+        ) {
+        } message: {
+            Text(removalError ?? "")
+        }
+    }
+
+    private var listScreen: some View {
         Form {
             Section {
                 if profiles.all.isEmpty {
                     Text("No Provider profile yet. Add one to use Modes.")
                         .foregroundStyle(.secondary)
-                }
-                List {
-                    ForEach(profiles.all) { profile in
-                        ProfileRow(profile: profile, isInUse: profile.id == profiles.selected?.id, isEdited: profile.id == editedID)
-                            .contentShape(Rectangle())
-                            .onTapGesture { editedID = profile.id }
+                } else {
+                    List(selection: $selectedRowID) {
+                        ForEach(profiles.all) { profile in
+                            ProfileRow(
+                                profile: profile,
+                                isInUse: profile.id == profiles.selected?.id,
+                                fallbackPosition: profiles.fallbackPosition(of: profile.id),
+                                onEdit: {
+                                    selectedRowID = profile.id
+                                    editingID = profile.id
+                                }
+                            )
+                            .tag(profile.id)
+                        }
+                        .onMove { profiles.move(fromOffsets: $0, toOffset: $1) }
                     }
-                    .onMove { profiles.move(fromOffsets: $0, toOffset: $1) }
+                    .frame(minHeight: CGFloat(max(profiles.all.count, 1)) * 44)
                 }
-                .frame(minHeight: CGFloat(max(profiles.all.count, 1)) * 40)
-                addAndRemove
+                addAndRemoveBar
             } header: {
                 Text("Provider profiles")
             } footer: {
-                Text("Any OpenAI-compatible server, or a coding agent you already pay for. Post-processing uses the profile marked In use; if it still fails after asking again or does not answer within 15 seconds, the profiles marked Fallback are tried in this order, drag to reorder. After 20 seconds no other profile is tried and the Transcript is pasted.")
+                Text("Post-processing uses the profile marked In use. Without Fallbacks, a busy provider is retried twice and times out after 30 seconds. With Fallbacks, each profile with another following gets 15 seconds, Fallbacks are tried in the numbered order shown (drag to reorder), and the entire chain stops at 20 seconds so the Transcript is pasted.")
                     .foregroundStyle(.secondary)
             }
 
-            if let index = profiles.all.firstIndex(where: { $0.id == editedID }) {
-                ProfileEditor(
-                    profile: $profiles.all[index],
-                    isInUse: profiles.all[index].id == profiles.selected?.id,
-                    use: { profiles.selectedID = profiles.all[index].id }
-                )
-                .id(profiles.all[index].id)
-            } else {
-                Section("Advanced", isExpanded: $showsAdvanced) {
-                    PostProcessingLogRows()
-                }
+            Section("Advanced", isExpanded: $showsAdvanced) {
+                PostProcessingLogRows()
             }
         }
         .formStyle(.grouped)
-        .onAppear { editedID = editedID ?? profiles.selected?.id }
-        .task { await warmAgentModels() }
     }
 
-    /// Pre-warms the model cache for other agent profiles in the list so switching to them opens
-    /// a filled Model menu right away.
-    private func warmAgentModels() async {
-        let toWarm = profiles.all.compactMap { profile -> AgentCLI? in
-            guard profile.id != editedID,
-                  let cli = profile.agentCLI,
-                  cli.fixedModels == nil,
-                  AppSettings.cachedModels(for: cli) == nil
-            else { return nil }
-            return cli
-        }
-        guard !toWarm.isEmpty else { return }
-        await withTaskGroup(of: (AgentCLI, [AgentCLI.Model]?).self) { group in
-            for cli in toWarm {
-                group.addTask { (cli, await AgentCLI.Runner(cli).models()) }
+    private func editorScreen(index: Int) -> some View {
+        let profile = profiles.all[index]
+        return Form {
+            Section {
+                HStack {
+                    Button {
+                        selectedRowID = profile.id
+                        editingID = nil
+                    } label: {
+                        Label("Provider profiles", systemImage: "chevron.left")
+                    }
+                    .keyboardShortcut(.escape, modifiers: [])
+                    Spacer()
+                    Button(role: .destructive) {
+                        pendingRemoval = profile
+                    } label: {
+                        Label("Remove…", systemImage: "trash")
+                    }
+                }
             }
-            for await (cli, models) in group {
-                if let models { AppSettings.saveCachedModels(models, for: cli) }
-            }
+
+            ProfileEditor(
+                profile: $profiles.all[index],
+                isInUse: profile.id == profiles.selected?.id,
+                fallbackPosition: profiles.fallbackPosition(of: profile.id),
+                use: { profiles.selectedID = profile.id }
+            )
+            .id(profile.id)
         }
+        .formStyle(.grouped)
     }
 
-    /// + and − under the list, as in the Mac's own lists. The + offers an empty profile, one
-    /// started from a common server, and the coding agents' CLIs not added yet: they are offered
-    /// even when not installed, and their editor says what is missing.
-    private var addAndRemove: some View {
+    private var addAndRemoveBar: some View {
         HStack(spacing: 12) {
             Menu {
                 Button("New Profile") { add(ProviderProfile(name: "", provider: Provider(baseURL: "", model: ""))) }
@@ -101,38 +154,104 @@ struct PostProcessingSettings: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Add Profile")
+
             Button {
-                guard let id = editedID else { return }
-                Keychain.deleteAPIKey(for: id)
-                profiles.remove(id)
-                editedID = profiles.selected?.id
+                guard let id = selectedRowID, let profile = profiles.all.first(where: { $0.id == id }) else { return }
+                pendingRemoval = profile
             } label: {
                 Image(systemName: "minus").accessibilityLabel(Text("Remove Profile"))
             }
             .buttonStyle(.borderless)
-            .disabled(editedID == nil)
+            .disabled(selectedRowID == nil)
             .help("Remove Profile")
+
             Spacer()
+
+            if let id = selectedRowID, profiles.all.contains(where: { $0.id == id }) {
+                Button("Edit Profile") {
+                    editingID = id
+                }
+                .keyboardShortcut(.return, modifiers: [])
+            }
         }
+    }
+
+    private func removalMessage(for profile: ProviderProfile) -> String {
+        var parts: [String] = []
+        if profile.id == profiles.selected?.id {
+            let remaining = profiles.all.filter { $0.id != profile.id }
+            if let next = remaining.first {
+                parts.append("This profile is currently in use for Post-processing. \"\(next.displayName)\" will become the active profile.")
+            } else {
+                parts.append("This is your last Provider profile. Without one, Post-processing will be unavailable until you add another.")
+            }
+        }
+        if profile.agentCLI != nil {
+            parts.append("No API key is stored in the Keychain for this CLI profile.")
+        } else if Keychain.hasAPIKey(for: profile.id) {
+            parts.append("Its saved API key will also be deleted from the macOS Keychain.")
+        } else {
+            parts.append("No API key is saved in the Keychain for this profile.")
+        }
+        return parts.joined(separator: " ")
+    }
+
+    private func confirmRemove(_ profile: ProviderProfile) {
+        if profile.agentCLI == nil {
+            do {
+                try Keychain.deleteAPIKeyThrowing(for: profile.id)
+            } catch {
+                removalError = "Could not delete the Keychain key for \"\(profile.displayName)\": \(error.localizedDescription)"
+                return
+            }
+        }
+        profiles.remove(profile.id)
+        if editingID == profile.id { editingID = nil }
+        selectedRowID = profiles.selected?.id
     }
 
     /// Opened in the editor; in use only if it is the first one, else the user chooses when it works.
     private func add(_ profile: ProviderProfile) {
         profiles.add(profile)
-        editedID = profile.id
+        selectedRowID = profile.id
+        editingID = profile.id
+    }
+
+    /// Pre-warms the model cache for other agent profiles in the list so switching to them opens
+    /// a filled Model menu right away.
+    private func warmAgentModels() async {
+        let toWarm = profiles.all.compactMap { profile -> AgentCLI? in
+            guard profile.id != editingID,
+                  let cli = profile.agentCLI,
+                  cli.fixedModels == nil,
+                  AppSettings.cachedModels(for: cli) == nil
+            else { return nil }
+            return cli
+        }
+        guard !toWarm.isEmpty else { return }
+        await withTaskGroup(of: (AgentCLI, [AgentCLI.Model]?).self) { group in
+            for cli in toWarm {
+                group.addTask { (cli, await AgentCLI.Runner(cli).models()) }
+            }
+            for await (cli, models) in group {
+                if let models { AppSettings.saveCachedModels(models, for: cli) }
+            }
+        }
     }
 }
 
 private struct ProfileRow: View {
     let profile: ProviderProfile
     let isInUse: Bool
-    let isEdited: Bool
+    let fallbackPosition: Int?
+    let onEdit: () -> Void
 
     var body: some View {
-        HStack {
-            Image(systemName: isEdited ? "pencil.circle.fill" : "circle")
-                .foregroundStyle(isEdited ? Color.accentColor : .secondary)
-            VStack(alignment: .leading) {
+        HStack(spacing: 10) {
+            Image(systemName: isInUse ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(isInUse ? Color.green : .secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(profile.displayName)
                 Text(caption)
                     .font(.caption)
@@ -140,11 +259,20 @@ private struct ProfileRow: View {
             }
             Spacer()
             if isInUse {
-                Text("In use").font(.caption).foregroundStyle(.green)
-            } else if profile.isFallback {
-                Text("Fallback").font(.caption).foregroundStyle(.secondary)
+                Text("In use")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.green)
+            } else if let fallbackPosition {
+                Text("Fallback \(fallbackPosition)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
+            Button("Edit", action: onEdit)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
         }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2, perform: onEdit)
     }
 
     private var caption: String {
@@ -164,24 +292,25 @@ private struct ProfileRow: View {
 private struct ProfileEditor: View {
     @Binding var profile: ProviderProfile
     let isInUse: Bool
+    let fallbackPosition: Int?
     let use: () -> Void
 
     /// The Extra parameters as typed: they reach the profile only when valid.
     @State private var extraParameters = ""
     @State private var extraParametersProblem: String?
     @State private var keySuffix: String?
+    @State private var keyRevision = 0
     @State private var isReplacingKey = false
     @State private var newKey = ""
     @State private var keyError: String?
-    @State private var test: TestResult?
-    @State private var isTesting = false
+    @State private var testState = ConnectionTestState()
+    @State private var testTask: Task<Void, Never>?
     @State private var showsAdvanced = false
     /// An agent's models, read by its rows, for the Reasoning menu in Advanced.
     @State private var agentModels: [AgentCLI.Model]?
 
-    private enum TestResult {
-        case success(String)
-        case failure(String)
+    private var currentFingerprint: ConnectionTestFingerprint {
+        ConnectionTestFingerprint(profile: profile, keyRevision: keyRevision)
     }
 
     var body: some View {
@@ -211,12 +340,16 @@ private struct ProfileEditor: View {
 
         Section {
             HStack {
-                Button("Test Connection") { Task { await runTest() } }
-                    .disabled(isTesting || urlProblem != nil || extraParametersProblem != nil)
-                if isTesting { ProgressView().controlSize(.small) }
+                Button("Test Connection") { startTest() }
+                    .disabled(testState.isTesting || urlProblem != nil || extraParametersProblem != nil)
+                if testState.isTesting {
+                    ProgressView().controlSize(.small)
+                    Text("Testing…").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 if isInUse {
-                    Text("Used for Post-processing").foregroundStyle(.green)
+                    Label("In use for Post-processing", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
                 } else {
                     Button("Use for Post-processing") {
                         guard saveKeyIfNeeded() else { return }
@@ -225,15 +358,18 @@ private struct ProfileEditor: View {
                 }
             }
             if !isInUse {
-                Toggle("Use as fallback", isOn: $profile.isFallback)
+                Toggle(fallbackPosition.map { "Use as fallback (Fallback \($0))" } ?? "Use as fallback", isOn: $profile.isFallback)
             }
-            switch test {
-            case .success(let message):
-                Label(message, systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-            case .failure(let message):
+            switch testState.outcome {
+            case .success(let message, _):
                 Label {
-                    Text(message).textSelection(.enabled)
+                    Text("Succeeded: \(message)")
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+            case .failure(let message, _):
+                Label {
+                    Text("Failed: \(message)").textSelection(.enabled)
                 } icon: {
                     Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
                 }
@@ -241,17 +377,21 @@ private struct ProfileEditor: View {
                 EmptyView()
             }
         } footer: {
-            Text("Sends a one-word request to the model, with the same settings as a Dictation. During a Dictation a busy provider is asked again twice, a few seconds apart; if it still fails or does not answer within 30 seconds, the Transcript is pasted instead.")
+            Text("Sends a one-word request to the model with these exact settings. Single-profile Dictations retry twice and time out after 30 seconds; when Fallbacks follow, the entire chain stops at 20 seconds and pastes the Transcript.")
                 .foregroundStyle(.secondary)
         }
         .onAppear {
             extraParameters = profile.provider.extraParameters ?? ""
             keySuffix = storedKeySuffix
         }
-        .onChange(of: profile.provider.baseURL) { test = nil }
-        .onChange(of: profile.provider.model) { test = nil }
-        .onChange(of: profile.provider.reasoning) { test = nil }
+        .onDisappear {
+            testTask?.cancel()
+            testTask = nil
+            testState.reset()
+        }
+        .onChange(of: profile.provider) { invalidateTest() }
         .onChange(of: extraParameters) { saveExtraParameters() }
+        .onChange(of: keyRevision) { invalidateTest() }
 
         advanced
     }
@@ -343,6 +483,12 @@ private struct ProfileEditor: View {
         }
     }
 
+    private func invalidateTest() {
+        testTask?.cancel()
+        testTask = nil
+        testState.invalidateIfChanged(currentFingerprint)
+    }
+
     /// Saved only when valid: otherwise the field shows the problem and Post-processing keeps the
     /// last valid parameters.
     private func saveExtraParameters() {
@@ -352,7 +498,7 @@ private struct ProfileEditor: View {
         } catch {
             extraParametersProblem = error.localizedDescription
         }
-        test = nil
+        invalidateTest()
     }
 
     /// The last characters of the saved key, so the user can tell which key it is.
@@ -387,7 +533,7 @@ private struct ProfileEditor: View {
             newKey = ""
             isReplacingKey = false
             keyError = nil
-            test = nil
+            keyRevision += 1
             return true
         } catch {
             keyError = error.localizedDescription
@@ -399,24 +545,34 @@ private struct ProfileEditor: View {
         Keychain.deleteAPIKey(for: profile.id)
         keySuffix = nil
         keyError = nil
-        test = nil
+        keyRevision += 1
     }
 
-    private func runTest() async {
+    private func startTest() {
         guard saveKeyIfNeeded() else { return }
-        isTesting = true
-        defer { isTesting = false }
-        let start = ContinuousClock.now
-        do {
-            _ = try await ChatClient.configured(profile).complete([
-                ChatMessage(role: .user, content: "Reply with the single word OK."),
-            ])
-            let elapsed = (ContinuousClock.now - start).components
-            let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-            let model = profile.provider.model.isEmpty ? profile.displayName : profile.provider.model
-            test = .success("\(model) answered in \(seconds.formatted(.number.precision(.fractionLength(1)))) s")
-        } catch {
-            test = .failure((error as? LocalizedError)?.errorDescription ?? String(describing: error))
+        testTask?.cancel()
+        let snapshotProfile = profile
+        let token = testState.beginTest(for: currentFingerprint)
+        testTask = Task {
+            let start = ContinuousClock.now
+            do {
+                _ = try await ChatClient.configured(snapshotProfile).complete([
+                    ChatMessage(role: .user, content: "Reply with the single word OK."),
+                ])
+                let elapsed = (ContinuousClock.now - start).components
+                let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+                let model = snapshotProfile.provider.model.isEmpty ? snapshotProfile.displayName : snapshotProfile.provider.model
+                let formatted = seconds.formatted(.number.precision(.fractionLength(1)))
+                testState.complete(token: token, outcome: .success(message: "\(model) answered in \(formatted) s", elapsedSeconds: seconds))
+            } catch is CancellationError {
+                return
+            } catch {
+                let elapsed = (ContinuousClock.now - start).components
+                let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+                let formatted = seconds.formatted(.number.precision(.fractionLength(1)))
+                let detail = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+                testState.complete(token: token, outcome: .failure(message: "\(detail) (\(formatted) s)", elapsedSeconds: seconds))
+            }
         }
     }
 }

@@ -148,12 +148,85 @@ struct GeneralSettings: View {
                 Text("Dimmela loads the speech model when it starts, so it is ready for the first Dictation after login.")
                     .foregroundStyle(.secondary)
             }
+            HistoryRetentionSection(model: model)
             Section {
                 UpdatesToggle(updates: updates)
             }
             PermissionsSection(model: model)
         }
         .formStyle(.grouped)
+    }
+}
+
+/// Controls whether new Dictations are saved in History, whether audio is kept, and how many
+/// Dictations to retain. Never deletes prior data silently.
+private struct HistoryRetentionSection: View {
+    let model: AppModel
+    @State private var mode = AppSettings.historyRetention.mode
+    @State private var limit = AppSettings.historyRetention.limit
+    @State private var pendingLowerLimit: Int?
+
+    var body: some View {
+        Section {
+            Picker("Keep History", selection: $mode) {
+                ForEach(HistoryRetentionMode.allCases, id: \.self) { option in
+                    Text(option.displayName).tag(option)
+                }
+            }
+            .onChange(of: mode) { _, newValue in
+                model.applyHistoryRetention(HistoryRetention(mode: newValue, limit: limit), trimExcess: false)
+            }
+
+            if mode != .off {
+                Picker("History limit", selection: Binding(
+                    get: { limit },
+                    set: { requested in
+                        let excess = model.history.excessCount(forLimit: requested)
+                        if requested < limit, excess > 0 {
+                            pendingLowerLimit = requested
+                        } else {
+                            limit = requested
+                            model.applyHistoryRetention(HistoryRetention(mode: mode, limit: requested), trimExcess: false)
+                        }
+                    }
+                )) {
+                    ForEach(HistoryRetention.allowedLimits, id: \.self) { count in
+                        Text("\(count) Dictations").tag(count)
+                    }
+                }
+            }
+        } header: {
+            Text("History")
+        } footer: {
+            Text("History stores recent Dictations locally so you can copy, replay or reprocess them. Turning History or audio off keeps existing entries untouched. This is separate from the optional text-only Post-processing log in Settings › Post-processing.")
+                .foregroundStyle(.secondary)
+        }
+        .onAppear {
+            let current = AppSettings.historyRetention
+            mode = current.mode
+            limit = current.limit
+        }
+        .alert(
+            "Reduce History limit?",
+            isPresented: Binding(
+                get: { pendingLowerLimit != nil },
+                set: { if !$0 { pendingLowerLimit = nil } }
+            ),
+            presenting: pendingLowerLimit
+        ) { newLimit in
+            let excess = model.history.excessCount(forLimit: newLimit)
+            Button("Remove \(excess) Oldest", role: .destructive) {
+                limit = newLimit
+                pendingLowerLimit = nil
+                model.applyHistoryRetention(HistoryRetention(mode: mode, limit: newLimit), trimExcess: true)
+            }
+            Button("Cancel", role: .cancel) {
+                pendingLowerLimit = nil
+            }
+        } message: { newLimit in
+            let excess = model.history.excessCount(forLimit: newLimit)
+            Text("You currently have \(model.history.entries.count) saved Dictations. Reducing the limit to \(newLimit) will permanently remove the \(excess) oldest \(excess == 1 ? "entry" : "entries") and any associated audio. The Post-processing log is not affected.")
+        }
     }
 }
 

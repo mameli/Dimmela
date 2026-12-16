@@ -78,7 +78,7 @@ final class FakeBoundaries {
             history: history,
             chatClients: { [unowned self] in
                 guard !hasNoProfile else { return [] }
-                let first = inUse ?? NamedChatClient(name: "OpenRouter") {
+                let first = inUse ?? NamedChatClient(name: "OpenRouter") { [unowned self] in
                     if let chatClientError { throw chatClientError }
                     return Self.client(provider)
                 }

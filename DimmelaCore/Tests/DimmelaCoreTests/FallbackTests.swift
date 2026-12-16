@@ -109,7 +109,7 @@ struct FallbackTests {
         #expect(mistral.requests.count == 3)
         #expect(ollama.requests.count == 1)
         #expect(fake.pasted == ["Ciao, sto provando Dimmela. "])
-        #expect(fake.problems == [.postProcessingFailed("The provider answered with error 401: overloaded")])
+        #expect(fake.problems == [.postProcessingFailed("The provider answered with error 401: overloaded", dictationID: fake.history.entries.first?.id)])
         #expect(fake.records.map(\.profile) == ["OpenRouter", "Mistral", "Ollama"])
     }
 
@@ -151,7 +151,7 @@ struct FallbackTests {
 
         #expect(mistral.requests.isEmpty)
         #expect(fake.pasted == ["Ciao, sto provando Dimmela. "])
-        #expect(fake.problems == [.postProcessingFailed("The provider answered with error 401: overloaded")])
+        #expect(fake.problems == [.postProcessingFailed("The provider answered with error 401: overloaded", dictationID: fake.history.entries.first?.id)])
     }
 
     @Test("the overlay names the fallback profile while it is tried, and its Retries start again")
@@ -197,7 +197,7 @@ struct FallbackTests {
         await dictate(controller)
 
         #expect(fake.pasted == ["Ciao, sto provando Dimmela. "])
-        #expect(fake.problems == [.postProcessingFailed("No Provider profile: add one in Settings › Post-processing.")])
+        #expect(fake.problems == [.postProcessingFailed("No Provider profile: add one in Settings › Post-processing.", dictationID: fake.history.entries.first?.id)])
     }
 
     @Test("Post-processing again falls back too")

@@ -127,5 +127,95 @@ struct OverlayStateTests {
         await controller.escape()
         #expect(controller.mode == nil)
         #expect(controller.level == 0)
+        #expect(!controller.isLocked)
+        #expect(controller.recordingStartedAt == nil)
+        #expect(controller.processingStage == nil)
+    }
+
+    @Test("short tap enters Lock without restarting elapsed time, and ending or Esc stops timing")
+    func lockAndElapsedTime() async {
+        let controller = fake.controllerWired()
+        #expect(!controller.isLocked)
+        #expect(controller.recordingStartedAt == nil)
+
+        await controller.shortcutDown(at: 10)
+        let startedAt = controller.recordingStartedAt
+        #expect(startedAt != nil)
+        #expect(!controller.isLocked)
+
+        // Short tap (< 0.3s) enters Lock and preserves recordingStartedAt.
+        await controller.shortcutUp(at: 10.1)
+        #expect(controller.phase == .recording)
+        #expect(controller.isLocked)
+        #expect(controller.recordingStartedAt == startedAt)
+
+        // Second tap ends Lock and clears timing.
+        await controller.shortcutDown(at: 15)
+        #expect(controller.phase == .idle)
+        #expect(!controller.isLocked)
+        #expect(controller.recordingStartedAt == nil)
+
+        // Elapsed time formatting stays legible under and beyond an hour.
+        #expect(DictationController.formatElapsed(0) == "00:00")
+        #expect(DictationController.formatElapsed(75) == "01:15")
+        #expect(DictationController.formatElapsed(3661) == "1:01:01")
+    }
+
+    @Test("processing stage distinguishes local transcription, Post-processing, Retries with total, and Fallbacks")
+    func processingStages() async {
+        let prompt = Mode(id: folder.write("clean.md", "Clean up.").path(percentEncoded: false))
+        fake.defaultMode = prompt
+        fake.holdsTranscription = true
+        fake.provider.status = 503
+        let mistral = StubTransport()
+        mistral.statuses = [503]
+        mistral.reply = "Done"
+        fake.fallbacks = [("Mistral", mistral)]
+        let controller = fake.controllerWired()
+
+        var observedStages: [DictationController.ProcessingStage?] = []
+        var observedTexts: [String] = []
+        fake.pauses.whileWaiting = { [controller] in
+            await MainActor.run {
+                observedStages.append(controller.processingStage)
+                observedTexts.append(controller.processingStatusText)
+            }
+        }
+
+        await controller.shortcutDown(at: 10)
+        let up = Task { await controller.shortcutUp(at: 11) }
+        await fake.untilTranscribing()
+        #expect(controller.processingStage == .transcribing)
+        #expect(controller.processingStatusText == "Transcribing…")
+
+        fake.finishTranscription()
+        await up.value
+
+        #expect(observedStages == [
+            .postProcessing(profile: nil, attempt: 2, maxAttempts: 3),
+            .postProcessing(profile: nil, attempt: 3, maxAttempts: 3),
+            .postProcessing(profile: "Mistral", attempt: 2, maxAttempts: 3),
+        ])
+        #expect(observedTexts == [
+            "Clean · Retry 2/3",
+            "Clean · Retry 3/3",
+            "Clean · Mistral · Retry 2/3",
+        ])
+        #expect(controller.processingStage == nil)
+    }
+
+    @Test("a Dictation without a Mode never enters Post-processing stage")
+    func noModeNeverPostProcesses() async {
+        fake.defaultMode = nil
+        fake.holdsTranscription = true
+        let controller = fake.controllerWired()
+
+        await controller.shortcutDown(at: 10)
+        let up = Task { await controller.shortcutUp(at: 11) }
+        await fake.untilTranscribing()
+        #expect(controller.processingStage == .transcribing)
+        fake.finishTranscription()
+        await up.value
+        #expect(controller.processingStage == nil)
     }
 }

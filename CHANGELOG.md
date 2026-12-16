@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.0
+
+Safer pasting and cancellation, a History window with audio playback and retention controls, per-app Default Modes, and clearer overlay and Settings.
+
+- **Safer pasting and cancellation**:
+  - Pressing `Esc` during the pre-paste pause cancels cleanly without sending `⌘V`, writing to History, or clobbering the clipboard.
+  - If you copy something new before `⌘V` fires, or switch/relaunch the target app during Dictation, Dimmela skips pasting, preserves your clipboard, and offers **Copy Undelivered Result** in the menu bar even when notifications are off.
+  - Clicking **Reprocess** on a failure notification now targets that exact Dictation by ID rather than the newest entry.
+  - Modified shortcuts (`⌘1`, `⌃`, `⌥`, and `⇧` chords) pass through to the frontmost app during a Dictation instead of changing Modes or toggling the Mode list.
+- **Per-app Default Mode**: assign a Default Mode (or *Transcript only*) per application in Settings › Modes › **Default Mode by App**, with one-click picking from running apps or `/Applications`.
+- **History window and data controls**:
+  - New **History** window (from the menu bar) to compare Transcript and final text, copy either, play saved audio, reprocess any entry with an enabled Mode, and delete one entry or clear History with confirmation.
+  - Choose History retention in Settings › General (*Text and audio*, *Text only*, or *Off*; limit 5, 10, 25, or 50 Dictations) without silently deleting prior entries.
+  - History audio encoding and disk writes now run atomically off the main thread so a slow disk never delays the next Dictation.
+- **Clearer overlay and menu bar**:
+  - Compact overlay pill showing a lock icon during Lock, elapsed recording time (`MM:SS` / `H:MM:SS`), and distinct processing states (*Transcribing…*, *Post-processing…*, *Retry X/Y*, and Fallback profile name).
+  - Switch the Default Mode directly from the menu bar.
+- **Refined Settings**:
+  - **Post-processing**: separated the Provider profile list (showing *In use* and numbered *Fallback 1, 2…* order) from the profile editor, added confirmation before removing a profile and its Keychain key, and tied **Test Connection** results (with elapsed time) to the exact tested settings.
+  - **Modes**: numbered Mode digits (`1–9`) beside enabled Modes, explicit *Disable Mode* separated from *Move Prompt File / Skill Folder to Trash…* with full path warnings.
+  - **Transcription**: grouped model deletion and re-download under *Manage Storage…* and clarified local audio vs optional remote Post-processing.
+- **Performance and timeouts**:
+  - Post-processing chains with Fallbacks now enforce a hard 20-second overall deadline (cancelling in-flight requests and Retries) and lazily initialize each Fallback only if needed.
+  - Vocabulary is read once per Dictation and reuses its compiled matcher when the file is unchanged.
+
 ## 0.3.2
 
 FluidAudio 0.18.7: flat memory across Dictations with Cohere Transcribe 2.0 Nano, lower CPU usage, and fixes for Cohere and Parakeet.

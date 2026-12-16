@@ -13,11 +13,16 @@ final class AppModel {
     let speechModel = SpeechModel()
     let updates = UpdateChecker()
     @ObservationIgnored private let speechDetector = SpeechDetector()
-    let history = History(directory: URL.applicationSupportDirectory.appending(path: "Dimmela/History", directoryHint: .isDirectory))
+    let history: History
     private(set) var controller: DictationController!
     private(set) var accessibilityGranted = AXIsProcessTrusted()
     private(set) var microphonePermission = MicrophoneRecorder.permission
     private(set) var notificationsAllowed = false
+    /// When a paste was skipped (e.g. destination app or clipboard changed), keeps the text ready
+    /// to copy directly from the menu bar even when notifications are turned off.
+    private(set) var undeliveredResult: (text: String, reason: String)?
+    /// Most recent status notice or problem for the menu bar when notifications are disabled.
+    private(set) var lastNotice: String?
 
     @ObservationIgnored private let recorder = MicrophoneRecorder()
     @ObservationIgnored private let shortcut = ShortcutMonitor()
@@ -28,6 +33,10 @@ final class AppModel {
     init() {
         AppSettings.registerDefaults()
         AppSettings.migrateProviderIfNeeded()
+        history = History(
+            directory: URL.applicationSupportDirectory.appending(path: "Dimmela/History", directoryHint: .isDirectory),
+            retention: AppSettings.historyRetention
+        )
         controller = DictationController(boundaries: DictationBoundaries(
             startRecording: { [recorder, weak self] in
                 try recorder.start { decibels in
@@ -55,15 +64,23 @@ final class AppModel {
                 logger.info("Transcribed \(Self.seconds(samples.count)) in \(Self.elapsed(since: start)): \(transcript.count) characters")
                 return transcript
             },
-            paste: { text in
-                try await Paster.paste(text)
+            pasteWithDestination: { text, expectedDestination, onKeystrokeSent in
+                try await Paster.paste(text, expectedDestination: expectedDestination, onKeystrokeSent: onKeystrokeSent)
                 logger.info("Pasted \(text.count) characters")
             },
-            report: { problem in Self.show(problem) },
+            frontmostApp: { Paster.currentFrontmostApp() },
+            report: { [weak self] problem in self?.show(problem) },
             defaultMode: { AppSettings.defaultMode },
+            resolveAppMode: { app in
+                AppSettings.appModeRules.resolve(
+                    for: app,
+                    enabledModes: AppSettings.enabledModes,
+                    globalDefault: AppSettings.defaultMode
+                )
+            },
             setDefaultMode: { AppSettings.defaultMode = $0 },
             enabledModes: { AppSettings.enabledModes },
-            vocabulary: { AppSettings.vocabulary },
+            vocabulary: { try AppSettings.loadVocabulary() },
             history: history,
             chatClients: {
                 let chain = AppSettings.providerProfiles.chain
@@ -81,7 +98,11 @@ final class AppModel {
         ))
         // Tasks started on the main actor run in the order the keys arrived.
         shortcut.onDown = { [unowned self] time in
-            if controller.phase == .idle { logger.info("Dictation started") }
+            if controller.phase == .idle {
+                logger.info("Dictation started")
+                undeliveredResult = nil
+                lastNotice = nil
+            }
             Task { await self.controller.shortcutDown(at: time) }
         }
         shortcut.onUp = { [unowned self] time in
@@ -117,7 +138,9 @@ final class AppModel {
             logger.error("Built-in Modes not written: \(error.localizedDescription)")
         }
         overlay = OverlayPanel(controller: controller)
-        notificationActions = NotificationActions { [weak self] in self?.postProcessLastAgain() }
+        notificationActions = NotificationActions { [weak self] dictationID in
+            self?.postProcessFromNotification(dictationID: dictationID)
+        }
         // A relaunch in the middle of a Dictation would lose it.
         updates.isBusy = { [weak self] in self?.controller.phase != .idle }
         updates.start()
@@ -239,6 +262,29 @@ final class AppModel {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
+    func copyUndeliveredResult() {
+        guard let result = undeliveredResult else { return }
+        copy(result.text)
+        undeliveredResult = nil
+        lastNotice = nil
+    }
+
+    /// Reprocesses the specific Dictation identified by a failure notification.
+    func postProcessFromNotification(dictationID: UUID?) {
+        switch NotificationReprocessResolver.resolve(
+            dictationID: dictationID,
+            entries: history.entries,
+            enabledModes: AppSettings.enabledModes
+        ) {
+        case .ready(let entry, let mode):
+            postProcessAgain(entry, with: mode)
+        case .unavailable(let reason):
+            logger.info("Notification reprocess unavailable: \(reason)")
+            lastNotice = reason
+            Self.notify(reason)
+        }
+    }
+
     /// Copies the result rather than pasting it: the menu has just taken the focus.
     func postProcessAgain(_ entry: HistoryEntry, with mode: Mode) {
         Task {
@@ -262,28 +308,52 @@ final class AppModel {
         postProcessAgain(last, with: mode)
     }
 
-    private static func show(_ problem: DictationProblem) {
+    func applyHistoryRetention(_ newRetention: HistoryRetention, trimExcess: Bool) {
+        AppSettings.historyRetention = newRetention
+        history.retention = newRetention
+        if trimExcess {
+            let failures = history.trimToLimit()
+            if let first = failures.values.first {
+                lastNotice = "Some old History entries could not be removed: \(first.localizedDescription)"
+            }
+        }
+    }
+
+    private func show(_ problem: DictationProblem) {
         let message = switch problem {
         case .microphoneUnavailable(let detail): "Can't record: \(detail)"
         case .transcriptionFailed(let detail): "Can't transcribe: \(detail)"
         case .pasteFailed(let detail): "Can't paste: \(detail)"
-        case .postProcessingFailed(let detail): "Post-processing failed, the Transcript was pasted instead: \(detail)"
+        case .pasteSkipped(let reason, _): reason
+        case .postProcessingFailed(let detail, _): "Post-processing failed, the Transcript was pasted instead: \(detail)"
         case .postProcessingAgainFailed(let detail): "Post-processing failed: \(detail)"
         case .postProcessingFellBack(let failed, let detail, let answeredBy): "\(failed) failed, \(answeredBy) answered instead: \(detail)"
+        case .vocabularyUnreadable(let detail): "Could not read Vocabulary: \(detail)"
+        case .historySaveFailed(let detail): "Could not save History: \(detail)"
         }
         logger.error(message)
-        if case .postProcessingFailed = problem {
-            notify(message, category: NotificationActions.postProcessingFailed)
-        } else {
-            notify(message)
+        lastNotice = message
+        switch problem {
+        case .pasteSkipped(let reason, let text):
+            undeliveredResult = (text: text, reason: reason)
+            Self.notify(message)
+        case .postProcessingFailed(_, let dictationID):
+            var userInfo: [AnyHashable: Any] = [:]
+            if let dictationID {
+                userInfo[NotificationActions.dictationIDKey] = dictationID.uuidString
+            }
+            Self.notify(message, category: NotificationActions.postProcessingFailed, userInfo: userInfo)
+        default:
+            Self.notify(message)
         }
     }
 
-    private static func notify(_ message: String, category: String? = nil) {
+    private static func notify(_ message: String, category: String? = nil, userInfo: [AnyHashable: Any] = [:]) {
         let content = UNMutableNotificationContent()
         content.title = "Dimmela"
         content.body = message
         if let category { content.categoryIdentifier = category }
+        if !userInfo.isEmpty { content.userInfo = userInfo }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
 }

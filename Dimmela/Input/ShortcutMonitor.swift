@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import DimmelaCore
 
 private let logger = AppLog(category: "shortcut")
 
@@ -19,7 +20,7 @@ final class ShortcutMonitor {
     var onDigit: (Int) -> Void = { _ in }
     /// Whether the digit keys choose a Mode now; otherwise they go to the frontmost app.
     var capturesDigits: () -> Bool = { false }
-    /// `shift` went down (its release is of no interest).
+    /// Bare `shift` tap (not part of a modified shortcut).
     var onShift: () -> Void = {}
     /// ↑ is -1, ↓ is +1.
     var onArrow: (_ offset: Int) -> Void = { _ in }
@@ -27,26 +28,8 @@ final class ShortcutMonitor {
     /// Whether the arrows and `Return` move through the Mode list now.
     var capturesModeListKeys: () -> Bool = { false }
 
-    private static let space: Int64 = 49
-    private static let escape: Int64 = 53
-    private static let arrows: [Int64: Int] = [126: -1, 125: 1]
-    /// Return and the keypad's Enter.
-    private static let returns: Set<Int64> = [36, 76]
-    /// The digit keys of the top row, by key code (the same position on every layout).
-    private static let digits: [Int64: Int] = [29: 0, 18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9]
-
     private var tap: CFMachPort?
-    /// The shortcut's space is down: its repeats and release belong to Dimmela.
-    private var spaceHeld = false
-    /// `Esc` went down as Dimmela's: its release must not reach the frontmost app alone.
-    private var escapeHeld = false
-    /// Digit keys that went down as Dimmela's: their releases are swallowed too.
-    private var digitsHeld: Set<Int64> = []
-    /// Arrow and Return keys that went down as Dimmela's.
-    private var listKeysHeld: Set<Int64> = []
-    private var isShiftDown = false
-
-    var isRunning: Bool { tap != nil }
+    private var filter = ShortcutEventFilter()
 
     /// Starts watching; false while Accessibility is not granted.
     @discardableResult
@@ -86,61 +69,58 @@ final class ShortcutMonitor {
             // macOS turns a slow or interrupted tap off; turn it back on.
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return false
-        case .keyDown where event.getIntegerValueField(.keyboardEventKeycode) == Self.space:
-            if spaceHeld { return true }  // key repeat while held
-            let flags = event.flags
-            guard flags.contains(.maskSecondaryFn),
-                  flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate])
-            else { return false }
-            spaceHeld = true
-            onDown(Self.seconds(event))
-            return true
-        case .keyUp where spaceHeld && event.getIntegerValueField(.keyboardEventKeycode) == Self.space:
-            // Whatever the modifiers now: `fn` may already be up.
-            spaceHeld = false
-            onUp(Self.seconds(event))
-            return true
-        case .keyDown where event.getIntegerValueField(.keyboardEventKeycode) == Self.escape:
-            guard escapeHeld || capturesEscape() else { return false }
-            if !escapeHeld {
-                escapeHeld = true
-                onEscape()
-            }
-            return true
-        case .keyUp where escapeHeld && event.getIntegerValueField(.keyboardEventKeycode) == Self.escape:
-            escapeHeld = false
-            return true
-        case .keyDown where Self.digits[event.getIntegerValueField(.keyboardEventKeycode)] != nil:
-            let code = event.getIntegerValueField(.keyboardEventKeycode)
-            guard digitsHeld.contains(code) || capturesDigits() else { return false }
-            if digitsHeld.insert(code).inserted { onDigit(Self.digits[code]!) }
-            return true
-        case .keyUp where digitsHeld.contains(event.getIntegerValueField(.keyboardEventKeycode)):
-            digitsHeld.remove(event.getIntegerValueField(.keyboardEventKeycode))
-            return true
-        case .keyDown where Self.arrows[event.getIntegerValueField(.keyboardEventKeycode)] != nil
-            || Self.returns.contains(event.getIntegerValueField(.keyboardEventKeycode)):
-            let code = event.getIntegerValueField(.keyboardEventKeycode)
-            guard listKeysHeld.contains(code) || capturesModeListKeys() else { return false }
-            listKeysHeld.insert(code)
-            // Arrows repeat while held, to run down the list.
-            if let offset = Self.arrows[code] {
-                onArrow(offset)
-            } else if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-                onReturn()
-            }
-            return true
-        case .keyUp where listKeysHeld.contains(event.getIntegerValueField(.keyboardEventKeycode)):
-            listKeysHeld.remove(event.getIntegerValueField(.keyboardEventKeycode))
-            return true
+        case .keyDown:
+            let keyEvent = ShortcutKeyEvent.keyDown(
+                keyCode: event.getIntegerValueField(.keyboardEventKeycode),
+                flags: Self.modifiers(from: event.flags),
+                isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+                timestamp: Self.seconds(event)
+            )
+            return dispatch(keyEvent)
+        case .keyUp:
+            let keyEvent = ShortcutKeyEvent.keyUp(
+                keyCode: event.getIntegerValueField(.keyboardEventKeycode),
+                flags: Self.modifiers(from: event.flags),
+                timestamp: Self.seconds(event)
+            )
+            return dispatch(keyEvent)
         case .flagsChanged:
-            let shift = event.flags.contains(.maskShift)
-            if shift && !isShiftDown { onShift() }
-            isShiftDown = shift
-            return false
+            let keyEvent = ShortcutKeyEvent.flagsChanged(flags: Self.modifiers(from: event.flags))
+            return dispatch(keyEvent)
         default:
             return false
         }
+    }
+
+    private func dispatch(_ keyEvent: ShortcutKeyEvent) -> Bool {
+        let capabilities = ShortcutEventFilter.Capabilities(
+            capturesEscape: capturesEscape(),
+            capturesDigits: capturesDigits(),
+            capturesModeListKeys: capturesModeListKeys()
+        )
+        let outcome = filter.handle(keyEvent, capabilities: capabilities)
+        if let action = outcome.action {
+            switch action {
+            case .shortcutDown(let time): onDown(time)
+            case .shortcutUp(let time): onUp(time)
+            case .escape: onEscape()
+            case .digit(let digit): onDigit(digit)
+            case .shift: onShift()
+            case .arrow(let offset): onArrow(offset)
+            case .confirmReturn: onReturn()
+            }
+        }
+        return outcome.swallow
+    }
+
+    private static func modifiers(from flags: CGEventFlags) -> ShortcutModifiers {
+        var result: ShortcutModifiers = []
+        if flags.contains(.maskSecondaryFn) { result.insert(.fn) }
+        if flags.contains(.maskCommand) { result.insert(.command) }
+        if flags.contains(.maskControl) { result.insert(.control) }
+        if flags.contains(.maskAlternate) { result.insert(.option) }
+        if flags.contains(.maskShift) { result.insert(.shift) }
+        return result
     }
 
     private static func seconds(_ event: CGEvent) -> TimeInterval {

@@ -6,26 +6,49 @@ public enum DictationProblem: Equatable, Sendable {
     case microphoneUnavailable(String)
     case transcriptionFailed(String)
     case pasteFailed(String)
+    /// Paste was intentionally skipped (e.g. destination app or clipboard changed); text is kept to copy.
+    case pasteSkipped(reason: String, text: String)
     /// The Transcript was pasted instead of the LLM's answer.
-    case postProcessingFailed(String)
+    case postProcessingFailed(String, dictationID: UUID? = nil)
     /// Post-processing a History entry again gave no text.
     case postProcessingAgainFailed(String)
     /// The profile in use failed with the first detail; the fallback profile named answered.
     case postProcessingFellBack(failed: String, detail: String, answeredBy: String)
+    /// The Vocabulary file could not be read; Dictation continued without outdated cached terms.
+    case vocabularyUnreadable(String)
+    /// Saving or rotating History failed; the dictated text was already delivered.
+    case historySaveFailed(String)
 }
 
-/// A Provider profile as Post-processing tries it: its name, and its client or why there is none.
+/// Post-processing with Fallbacks exceeded the overall deadline.
+public struct FallbackBudgetExpired: LocalizedError, Equatable, Sendable {
+    public let budget: Duration
+    public init(budget: Duration) { self.budget = budget }
+    public var errorDescription: String? {
+        let seconds = Int(budget / .seconds(1))
+        return "Post-processing timed out after \(seconds) seconds."
+    }
+}
+
+/// A Provider profile as Post-processing tries it: its name, and a lazy factory for its client
+/// so unused Fallbacks are never initialised or read from the Keychain.
 public struct NamedChatClient: Sendable {
     public let name: String
-    public let client: Result<ChatClient, any Error>
+    private let build: @MainActor () -> Result<ChatClient, any Error>
 
     public init(name: String, client: Result<ChatClient, any Error>) {
         self.name = name
-        self.client = client
+        self.build = { client }
     }
 
-    public init(name: String, _ make: () throws -> ChatClient) {
-        self.init(name: name, client: Result(catching: make))
+    public init(name: String, _ make: @escaping @MainActor () throws -> ChatClient) {
+        self.name = name
+        self.build = { Result(catching: make) }
+    }
+
+    @MainActor
+    public func makeClient() -> Result<ChatClient, any Error> {
+        build()
     }
 }
 
@@ -44,17 +67,22 @@ public struct DictationBoundaries {
     /// last; nil if there is none. Throws when the detector is unavailable.
     public var findSpeech: @MainActor ([Float]) async throws -> Range<Int>?
     public var transcribe: @MainActor ([Float]) async throws -> String
-    /// Puts the text in the frontmost app.
-    public var paste: @MainActor (String) async throws -> Void
+    /// Puts the text in the frontmost app, verifying the destination and invoking `onKeystrokeSent`
+    /// once ⌘V has been posted so Esc can no longer cancel that paste.
+    public var pasteWithDestination: @MainActor (_ text: String, _ expectedDestination: TargetApp?, _ onKeystrokeSent: @MainActor () -> Void) async throws -> Void
+    /// Identifies the frontmost app at Dictation start; nil if unavailable.
+    public var frontmostApp: @MainActor () -> TargetApp?
     public var report: @MainActor (DictationProblem) -> Void
     /// The Mode every Dictation starts with; nil for the Transcript alone.
     public var defaultMode: @MainActor () -> Mode?
+    /// Optional per-app Default Mode resolver. When non-nil, overrides `defaultMode` for matching apps.
+    public var resolveAppMode: (@MainActor (TargetApp?) -> (mode: Mode?, matchedRule: Bool))?
     /// Makes the Mode chosen during a Dictation the Default Mode for the next ones.
     public var setDefaultMode: @MainActor (Mode?) -> Void
     /// The enabled Modes in the user's order; the first nine get the digits 1–9.
     public var enabledModes: @MainActor () -> [Mode]
-    /// The user's Vocabulary, read at every Dictation.
-    public var vocabulary: @MainActor () -> Vocabulary
+    /// The user's Vocabulary, read once per Dictation.
+    public var vocabulary: @MainActor () throws -> Vocabulary
     /// The Provider profiles to try, in order: the one in use, then the fallback ones.
     public var chatClients: @MainActor () -> [NamedChatClient]
     /// Default time from the start of Post-processing within which a fallback profile may start.
@@ -73,6 +101,10 @@ public struct DictationBoundaries {
     public var retryWaits: [Duration]
     /// Waits out one of those pauses; throws when cancelled.
     public var sleep: @Sendable (Duration) async throws -> Void
+    /// Waits out the overall fallback deadline when multiple profiles are configured.
+    public var fallbackDeadlineSleep: @Sendable (Duration) async throws -> Void
+    /// Current wall clock time for recording elapsed duration.
+    public var now: @MainActor () -> Date
 
     public init(
         startRecording: @escaping @MainActor () throws -> Void,
@@ -82,23 +114,78 @@ public struct DictationBoundaries {
         paste: @escaping @MainActor (String) async throws -> Void,
         report: @escaping @MainActor (DictationProblem) -> Void,
         defaultMode: @escaping @MainActor () -> Mode?,
+        resolveAppMode: (@MainActor (TargetApp?) -> (mode: Mode?, matchedRule: Bool))? = nil,
         setDefaultMode: @escaping @MainActor (Mode?) -> Void,
         enabledModes: @escaping @MainActor () -> [Mode],
-        vocabulary: @escaping @MainActor () -> Vocabulary,
+        vocabulary: @escaping @MainActor () throws -> Vocabulary,
         history: History,
         chatClients: @escaping @MainActor () -> [NamedChatClient],
         fallbackBudget: Duration = DictationBoundaries.defaultFallbackBudget,
         recordPostProcessing: @escaping @MainActor (PostProcessingRecord) -> Void = { _ in },
         retryWaits: [Duration] = ChatClient.retryWaits,
-        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        fallbackDeadlineSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        frontmostApp: @escaping @MainActor () -> TargetApp? = { nil },
+        now: @escaping @MainActor () -> Date = { Date() }
+    ) {
+        self.init(
+            startRecording: startRecording,
+            stopRecording: stopRecording,
+            findSpeech: findSpeech,
+            transcribe: transcribe,
+            pasteWithDestination: { text, _, onKeystrokeSent in
+                try await paste(text)
+                onKeystrokeSent()
+            },
+            frontmostApp: frontmostApp,
+            report: report,
+            defaultMode: defaultMode,
+            resolveAppMode: resolveAppMode,
+            setDefaultMode: setDefaultMode,
+            enabledModes: enabledModes,
+            vocabulary: vocabulary,
+            history: history,
+            chatClients: chatClients,
+            fallbackBudget: fallbackBudget,
+            recordPostProcessing: recordPostProcessing,
+            retryWaits: retryWaits,
+            sleep: sleep,
+            fallbackDeadlineSleep: fallbackDeadlineSleep,
+            now: now
+        )
+    }
+
+    public init(
+        startRecording: @escaping @MainActor () throws -> Void,
+        stopRecording: @escaping @MainActor () async -> [Float],
+        findSpeech: @escaping @MainActor ([Float]) async throws -> Range<Int>?,
+        transcribe: @escaping @MainActor ([Float]) async throws -> String,
+        pasteWithDestination: @escaping @MainActor (_ text: String, _ expectedDestination: TargetApp?, _ onKeystrokeSent: @MainActor () -> Void) async throws -> Void,
+        frontmostApp: @escaping @MainActor () -> TargetApp?,
+        report: @escaping @MainActor (DictationProblem) -> Void,
+        defaultMode: @escaping @MainActor () -> Mode?,
+        resolveAppMode: (@MainActor (TargetApp?) -> (mode: Mode?, matchedRule: Bool))? = nil,
+        setDefaultMode: @escaping @MainActor (Mode?) -> Void,
+        enabledModes: @escaping @MainActor () -> [Mode],
+        vocabulary: @escaping @MainActor () throws -> Vocabulary,
+        history: History,
+        chatClients: @escaping @MainActor () -> [NamedChatClient],
+        fallbackBudget: Duration = DictationBoundaries.defaultFallbackBudget,
+        recordPostProcessing: @escaping @MainActor (PostProcessingRecord) -> Void = { _ in },
+        retryWaits: [Duration] = ChatClient.retryWaits,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        fallbackDeadlineSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        now: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.startRecording = startRecording
         self.stopRecording = stopRecording
         self.findSpeech = findSpeech
         self.transcribe = transcribe
-        self.paste = paste
+        self.pasteWithDestination = pasteWithDestination
+        self.frontmostApp = frontmostApp
         self.report = report
         self.defaultMode = defaultMode
+        self.resolveAppMode = resolveAppMode
         self.setDefaultMode = setDefaultMode
         self.enabledModes = enabledModes
         self.vocabulary = vocabulary
@@ -108,6 +195,8 @@ public struct DictationBoundaries {
         self.recordPostProcessing = recordPostProcessing
         self.retryWaits = retryWaits
         self.sleep = sleep
+        self.fallbackDeadlineSleep = fallbackDeadlineSleep
+        self.now = now
     }
 }
 
@@ -122,15 +211,30 @@ public final class DictationController {
         case processing
     }
 
+    public enum ProcessingStage: Equatable, Sendable {
+        case transcribing
+        case postProcessing(profile: String?, attempt: Int, maxAttempts: Int)
+    }
+
     public private(set) var phase: Phase = .idle {
         didSet {
-            if phase != .recording { level = 0 }
-            if phase != .recording { isModeListVisible = false }
+            if phase != .recording {
+                level = 0
+                isModeListVisible = false
+                isLocked = false
+                recordingStartedAt = nil
+            }
+            if phase != .processing {
+                processingStage = nil
+            }
             if phase == .idle {
                 mode = nil
                 modeChoices = []
                 retries = 0
                 fallbackProfile = nil
+                pasteCommitted = false
+                targetApp = nil
+                usedAppModeRule = false
             }
         }
     }
@@ -141,6 +245,15 @@ public final class DictationController {
     /// The Mode of the Dictation in progress; nil for the Transcript alone.
     public private(set) var mode: Mode?
 
+    /// True while a short-tap Lock Dictation is recording hands-free.
+    public private(set) var isLocked = false
+
+    /// Wall-clock time when the current recording started; nil when not recording.
+    public private(set) var recordingStartedAt: Date?
+
+    /// What Dimmela is doing while `phase == .processing`; nil otherwise.
+    public private(set) var processingStage: ProcessingStage?
+
     /// How many times this Dictation's Post-processing request was sent again after a failure
     /// that passes by itself; the overlay says Dimmela is retrying.
     public private(set) var retries = 0
@@ -148,6 +261,36 @@ public final class DictationController {
     /// The fallback profile this Dictation's Post-processing is trying now; nil for the profile
     /// in use.
     public private(set) var fallbackProfile: String?
+
+    /// Human-readable status for the overlay and menu bar while processing.
+    public var processingStatusText: String {
+        switch processingStage {
+        case .none, .transcribing:
+            return "Transcribing…"
+        case .postProcessing(let profile, let attempt, let maxAttempts):
+            var parts: [String] = []
+            if let name = mode?.name { parts.append(name) }
+            if let profile { parts.append(profile) }
+            if attempt > 1 {
+                parts.append("Retry \(attempt)/\(maxAttempts)")
+            } else if profile == nil {
+                parts.append("Post-processing…")
+            }
+            return parts.joined(separator: " · ")
+        }
+    }
+
+    /// Formats elapsed recording seconds as `MM:SS`, expanding to `H:MM:SS` at one hour and beyond.
+    public static func formatElapsed(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%02d:%02d", minutes, secs)
+    }
 
     /// The Modes the digits 1–9 choose during this Dictation, in order.
     public private(set) var modeChoices: [Mode] = []
@@ -165,16 +308,24 @@ public final class DictationController {
     public var capturesModeListKeys: Bool { isModeListVisible }
 
     /// Whether `Esc` belongs to Dimmela right now (it cancels the Dictation) instead of the
-    /// frontmost app.
-    public var capturesEscape: Bool { phase != .idle }
+    /// frontmost app. Once the paste keystroke has been sent, cancellation is no longer offered.
+    public var capturesEscape: Bool { phase != .idle && !pasteCommitted }
 
     /// A release this soon after the press turns the Dictation into a Lock.
     public static let lockThreshold: TimeInterval = 0.3
 
+    /// True once ⌘V has been posted for the current Dictation.
+    public private(set) var pasteCommitted = false
+
     @ObservationIgnored private let boundaries: DictationBoundaries
     @ObservationIgnored private var pressedAt: TimeInterval = 0
-    @ObservationIgnored private var isLocked = false
+    @ObservationIgnored private var targetApp: TargetApp?
+    /// True when the current Dictation's starting Mode came from a per-app rule rather than the global Default Mode.
+    @ObservationIgnored private var usedAppModeRule = false
     @ObservationIgnored private var levelMeter = LevelMeter()
+    /// Monotonic identifier for the active Dictation so late events from an earlier Dictation
+    /// cannot mutate a newer one's overlay/processing state.
+    @ObservationIgnored private var dictationGeneration: UInt64 = 0
     /// The current Dictation's processing, cancelled by `Esc`.
     @ObservationIgnored private var processing: Task<Void, Never>?
 
@@ -187,12 +338,23 @@ public final class DictationController {
         switch phase {
         case .idle:
             do {
+                let destination = boundaries.frontmostApp()
                 try boundaries.startRecording()
+                dictationGeneration &+= 1
                 phase = .recording
                 pressedAt = time
+                recordingStartedAt = boundaries.now()
                 isLocked = false
+                pasteCommitted = false
+                targetApp = destination
                 levelMeter = LevelMeter()
-                mode = boundaries.defaultMode()
+                if let resolved = boundaries.resolveAppMode?(destination) {
+                    mode = resolved.mode
+                    usedAppModeRule = resolved.matchedRule
+                } else {
+                    mode = boundaries.defaultMode()
+                    usedAppModeRule = false
+                }
                 modeChoices = Array(boundaries.enabledModes().prefix(9))
             } catch {
                 boundaries.report(.microphoneUnavailable(String(describing: error)))
@@ -221,7 +383,9 @@ public final class DictationController {
         } else {
             return
         }
-        boundaries.setDefaultMode(mode)
+        if !usedAppModeRule {
+            boundaries.setDefaultMode(mode)
+        }
         isModeListVisible = false
     }
 
@@ -237,7 +401,9 @@ public final class DictationController {
         let rows: [Mode?] = [nil] + modeChoices
         let current = rows.firstIndex(of: mode) ?? 0
         mode = rows[min(max(current + offset, 0), rows.count - 1)]
-        boundaries.setDefaultMode(mode)
+        if !usedAppModeRule {
+            boundaries.setDefaultMode(mode)
+        }
     }
 
     /// Keeps the chosen Mode and closes the list.
@@ -262,9 +428,12 @@ public final class DictationController {
         case .idle:
             return
         case .recording:
+            dictationGeneration &+= 1
             _ = await boundaries.stopRecording()
             phase = .idle
         case .processing:
+            guard !pasteCommitted else { return }
+            dictationGeneration &+= 1
             processing?.cancel()
             processing = nil
             phase = .idle
@@ -272,15 +441,18 @@ public final class DictationController {
     }
 
     private func finish() async {
+        let generation = dictationGeneration
         phase = .processing
+        processingStage = .transcribing
         let mode = mode
-        let task = Task { await process(with: mode) }
+        let destination = targetApp
+        let task = Task { await process(with: mode, expectedDestination: destination, generation: generation) }
         processing = task
         await task.value
     }
 
     /// Once cancelled it leaves everything alone: a new Dictation may already be running.
-    private func process(with mode: Mode?) async {
+    private func process(with mode: Mode?, expectedDestination: TargetApp?, generation: UInt64) async {
         let recorded = await boundaries.stopRecording()
         // Nothing at all, not even silence: the microphone did not deliver.
         guard !recorded.isEmpty else {
@@ -295,7 +467,7 @@ public final class DictationController {
             samples = Array(recorded[speech.clamped(to: recorded.indices)])
         } catch {}
         guard !Task.isCancelled else { return }
-        let vocabulary = boundaries.vocabulary()
+        let vocabulary = loadVocabularySnapshot()
         let transcript: String
         do {
             transcript = Fillers.remove(from: vocabulary.correct(UnknownWords.remove(from: try await boundaries.transcribe(samples))))
@@ -312,81 +484,193 @@ public final class DictationController {
         // Post-processing again of the same Dictation.
         let dictationID = UUID()
         var text = transcript
+        var postProcessingFailure: String?
         if let mode {
+            beginPostProcessing(generation: generation)
             do {
-                text = try await postProcess(transcript, with: mode, dictationID: dictationID)
+                text = try await postProcess(transcript, with: mode, vocabulary: vocabulary, dictationID: dictationID, generation: generation)
             } catch {
                 guard !Task.isCancelled else { return }
-                boundaries.report(.postProcessingFailed(Self.describe(error)))
+                postProcessingFailure = Self.describe(error)
             }
             guard !Task.isCancelled else { return }
         }
 
         // Pasted first, then kept: the History's audio takes a moment to write. Kept even if the
-        // paste fails: the text can still be copied from the History.
+        // paste fails or is skipped: the text can still be copied from the menu bar or History.
+        var pasteProblem: DictationProblem?
         do {
-            try await boundaries.paste(text + " ")
+            try await boundaries.pasteWithDestination(text + " ", expectedDestination) { [weak self] in
+                self?.pasteCommitted = true
+            }
+        } catch is CancellationError {
+            return
+        } catch let failure as PasteFailure {
+            guard !Task.isCancelled else { return }
+            switch failure {
+            case .clipboardChanged, .destinationChanged:
+                pasteProblem = .pasteSkipped(reason: failure.description, text: text)
+            case .accessibilityMissing:
+                pasteProblem = .pasteFailed(failure.description)
+            }
         } catch {
-            boundaries.report(.pasteFailed(String(describing: error)))
+            guard !Task.isCancelled else { return }
+            pasteProblem = .pasteFailed(String(describing: error))
         }
-        try? boundaries.history.add(id: dictationID, transcript: transcript, text: text, mode: mode, samples: samples)
+        guard !Task.isCancelled else { return }
+
+        // Release the controller before disk I/O so a new Hold or Lock can start immediately
+        // even on slow storage.
+        let saveDate = boundaries.now()
         end()
+
+        do {
+            if let rotationWarning = try await boundaries.history.save(
+                id: dictationID, transcript: transcript, text: text, mode: mode, samples: samples, date: saveDate
+            ) {
+                boundaries.report(.historySaveFailed(rotationWarning))
+            }
+        } catch {
+            boundaries.report(.historySaveFailed(Self.describe(error)))
+        }
+
+        if let postProcessingFailure {
+            boundaries.report(.postProcessingFailed(postProcessingFailure, dictationID: dictationID))
+        }
+        if let pasteProblem {
+            boundaries.report(pasteProblem)
+        }
     }
 
     /// Post-processes a History entry's Transcript with `mode`; nil, with the problem reported,
     /// if it fails.
     public func postProcessAgain(_ entry: HistoryEntry, with mode: Mode) async -> String? {
+        let vocabulary = loadVocabularySnapshot()
         do {
-            return try await postProcess(entry.transcript, with: mode, dictationID: entry.id, isAgain: true)
+            return try await postProcess(entry.transcript, with: mode, vocabulary: vocabulary, dictationID: entry.id, isAgain: true)
         } catch {
             boundaries.report(.postProcessingAgainFailed(Self.describe(error)))
             return nil
         }
     }
 
+    private func loadVocabularySnapshot() -> Vocabulary {
+        do {
+            return try boundaries.vocabulary()
+        } catch {
+            boundaries.report(.vocabularyUnreadable(Self.describe(error)))
+            return Vocabulary(text: "")
+        }
+    }
+
     private func postProcess(
-        _ transcript: String, with mode: Mode, dictationID: UUID, isAgain: Bool = false
+        _ transcript: String, with mode: Mode, vocabulary: Vocabulary, dictationID: UUID, isAgain: Bool = false, generation: UInt64 = 0
     ) async throws -> String {
         let modeInstructions = try mode.instructions()
-        let instructions = [modeInstructions, boundaries.vocabulary().promptBlock]
+        let instructions = [modeInstructions, vocabulary.promptBlock]
             .compactMap { $0 }.joined(separator: "\n\n")
         let routes = boundaries.chatClients()
         guard !routes.isEmpty else { throw NoProviderProfile() }
+
+        let budget = boundaries.fallbackBudget
+        let firstFailureBox = FirstFailureBox()
+
+        if routes.count > 1, budget > .zero {
+            let deadlineSleep = boundaries.fallbackDeadlineSleep
+            let chainTask = Task { @MainActor in
+                try await self.runPostProcessChain(
+                    routes: routes, transcript: transcript, instructions: instructions,
+                    mode: mode, modeInstructions: modeInstructions, dictationID: dictationID,
+                    isAgain: isAgain, generation: generation, budget: budget, firstFailureBox: firstFailureBox
+                )
+            }
+            let expired = ExpiredFlag()
+            let watchdog = Task {
+                do {
+                    try await deadlineSleep(budget)
+                    expired.markExpired()
+                    chainTask.cancel()
+                } catch {}
+            }
+            defer { watchdog.cancel() }
+            return try await withTaskCancellationHandler {
+                do {
+                    let result = try await chainTask.value
+                    watchdog.cancel()
+                    return result
+                } catch is CancellationError {
+                    watchdog.cancel()
+                    if Task.isCancelled { throw CancellationError() }
+                    if expired.isExpired {
+                        if let failure = firstFailureBox.first {
+                            throw failure.error
+                        }
+                        throw FallbackBudgetExpired(budget: budget)
+                    }
+                    throw CancellationError()
+                }
+            } onCancel: {
+                watchdog.cancel()
+                chainTask.cancel()
+            }
+        }
+
+        return try await runPostProcessChain(
+            routes: routes, transcript: transcript, instructions: instructions,
+            mode: mode, modeInstructions: modeInstructions, dictationID: dictationID,
+            isAgain: isAgain, generation: generation, budget: budget, firstFailureBox: firstFailureBox
+        )
+    }
+
+    private func runPostProcessChain(
+        routes: [NamedChatClient],
+        transcript: String,
+        instructions: String,
+        mode: Mode,
+        modeInstructions: String,
+        dictationID: UUID,
+        isAgain: Bool,
+        generation: UInt64,
+        budget: Duration,
+        firstFailureBox: FirstFailureBox
+    ) async throws -> String {
         let start = ContinuousClock.now
-        var firstFailure: (name: String, error: any Error)?
         for (index, route) in routes.enumerated() {
+            if Task.isCancelled { throw CancellationError() }
             if index > 0 {
-                guard ContinuousClock.now - start < boundaries.fallbackBudget else { break }
-                if !isAgain { useFallback(route.name) }
+                guard ContinuousClock.now - start < budget else { break }
+                if !isAgain { useFallback(route.name, generation: generation) }
             }
             do {
-                let client = try route.client.get()
+                let client = try route.makeClient().get()
+                if Task.isCancelled { throw CancellationError() }
                 let text = try await send(
                     transcript, instructions: instructions, to: client, profile: route.name,
-                    mode: mode, modeInstructions: modeInstructions, dictationID: dictationID, isAgain: isAgain
+                    mode: mode, modeInstructions: modeInstructions, dictationID: dictationID,
+                    isAgain: isAgain, generation: generation
                 )
-                if let firstFailure {
+                if let firstFailure = firstFailureBox.first {
                     boundaries.report(.postProcessingFellBack(failed: firstFailure.name, detail: Self.describe(firstFailure.error), answeredBy: route.name))
                 }
                 return text
             } catch {
                 if Task.isCancelled || error is CancellationError { throw error }
-                if firstFailure == nil { firstFailure = (route.name, error) }
+                firstFailureBox.recordIfNeeded(name: route.name, error: error)
             }
         }
-        throw firstFailure!.error
+        throw firstFailureBox.first!.error
     }
 
     /// One profile's attempt, Retries included, recorded in the Post-processing log.
     private func send(
         _ transcript: String, instructions: String, to client: ChatClient, profile: String,
-        mode: Mode, modeInstructions: String, dictationID: UUID, isAgain: Bool
+        mode: Mode, modeInstructions: String, dictationID: UUID, isAgain: Bool, generation: UInt64
     ) async throws -> String {
         let attempts = Attempts()
         let sleep = boundaries.sleep
         let retrying = client.retrying(after: boundaries.retryWaits) { [weak self] wait in
             await attempts.add()
-            if !isAgain { await self?.willRetry() }
+            if !isAgain { await self?.willRetry(generation: generation) }
             try await sleep(wait)
         }
         let start = ContinuousClock.now
@@ -411,15 +695,24 @@ public final class DictationController {
         }
     }
 
-    private func useFallback(_ name: String) {
-        guard phase == .processing else { return }
-        fallbackProfile = name
+    private func beginPostProcessing(generation: UInt64) {
+        guard phase == .processing, generation == dictationGeneration else { return }
         retries = 0
+        fallbackProfile = nil
+        processingStage = .postProcessing(profile: nil, attempt: 1, maxAttempts: boundaries.retryWaits.count + 1)
     }
 
-    private func willRetry() {
-        guard phase == .processing else { return }
+    private func useFallback(_ name: String, generation: UInt64) {
+        guard phase == .processing, generation == dictationGeneration else { return }
+        fallbackProfile = name
+        retries = 0
+        processingStage = .postProcessing(profile: name, attempt: 1, maxAttempts: boundaries.retryWaits.count + 1)
+    }
+
+    private func willRetry(generation: UInt64) {
+        guard phase == .processing, generation == dictationGeneration else { return }
         retries += 1
+        processingStage = .postProcessing(profile: fallbackProfile, attempt: retries + 1, maxAttempts: boundaries.retryWaits.count + 1)
     }
 
     private static func describe(_ error: Error) -> String {
@@ -438,4 +731,21 @@ public final class DictationController {
 private final class Attempts {
     private(set) var count = 1
     func add() { count += 1 }
+}
+
+private final class ExpiredFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isExpired: Bool { lock.withLock { value } }
+    func markExpired() { lock.withLock { value = true } }
+}
+
+@MainActor
+private final class FirstFailureBox {
+    private(set) var first: (name: String, error: any Error)?
+
+    func recordIfNeeded(name: String, error: any Error) {
+        if first == nil { first = (name, error) }
+    }
 }

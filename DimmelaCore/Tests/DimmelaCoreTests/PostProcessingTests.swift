@@ -71,7 +71,7 @@ struct PostProcessingTests {
         #expect(fake.provider.requests.count == 3)
         #expect(fake.pauses.all == ChatClient.retryWaits)
         #expect(fake.pasted == ["Ciao, sto provando Dimmela. "])
-        #expect(fake.problems == [.postProcessingFailed("The provider answered with error 503: overloaded")])
+        #expect(fake.problems == [.postProcessingFailed("The provider answered with error 503: overloaded", dictationID: fake.history.entries.first?.id)])
         #expect(fake.records.map(\.attempts) == [3])
     }
 
@@ -156,7 +156,7 @@ struct PostProcessingTests {
         let controller = fake.controllerWired()
         await dictate(controller)
         #expect(fake.pasted == ["Ciao, sto provando Dimmela. "])
-        #expect(fake.problems == [.postProcessingFailed("boom")])
+        #expect(fake.problems == [.postProcessingFailed("boom", dictationID: fake.history.entries.first?.id)])
     }
 
     @Test("the Default Mode is the one chosen when the Dictation starts")

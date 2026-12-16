@@ -96,6 +96,15 @@ public struct ProviderProfiles: Codable, Equatable, Sendable, RawRepresentable {
         return [selected] + all.filter { $0.isFallback && $0.id != selected.id }
     }
 
+    /// 1-based Fallback position for `id` in the effective attempt order, or nil if `id` is the
+    /// active profile or not marked as a Fallback.
+    public func fallbackPosition(of id: UUID) -> Int? {
+        guard let selected, id != selected.id else { return nil }
+        let fallbacks = all.filter { $0.isFallback && $0.id != selected.id }
+        guard let index = fallbacks.firstIndex(where: { $0.id == id }) else { return nil }
+        return index + 1
+    }
+
     public mutating func add(_ profile: ProviderProfile) {
         all.append(profile)
         if selectedID == nil { selectedID = profile.id }

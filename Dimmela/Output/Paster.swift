@@ -1,60 +1,96 @@
 import AppKit
 import ApplicationServices
+import DimmelaCore
 
 /// Puts text in the frontmost app by pasting it: the text goes on the pasteboard, ⌘V is
 /// posted, then the pasteboard gets back what it held before. Posting keystrokes needs
 /// Accessibility.
 @MainActor
 enum Paster {
-    enum Failure: Error, CustomStringConvertible {
-        case accessibilityMissing
-
-        var description: String {
-            "Dimmela needs Accessibility to paste (System Settings › Privacy & Security › Accessibility)."
-        }
-    }
-
     private static let vKey: CGKeyCode = 9
     /// Tells clipboard managers not to record the text, which only passes through.
     private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
-    static func paste(_ text: String) async throws {
-        guard AXIsProcessTrusted() else { throw Failure.accessibilityMissing }
-        let pasteboard = NSPasteboard.general
-        let saved = snapshot(pasteboard)
+    private static let coordinator = PasteCoordinator<PasteboardSnapshot>(
+        environment: PasteEnvironment(
+            isAccessibilityGranted: { AXIsProcessTrusted() },
+            frontmostApp: { currentFrontmostApp() },
+            snapshot: { snapshot(NSPasteboard.general) },
+            changeCount: { NSPasteboard.general.changeCount },
+            writeTransientString: { text in
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                pasteboard.setString(text, forType: .string)
+                pasteboard.setData(Data(), forType: transient)
+                return pasteboard.changeCount
+            },
+            restore: { saved in
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                let items = saved.makePasteboardItems()
+                if !items.isEmpty { pasteboard.writeObjects(items) }
+            },
+            postPasteKeystroke: {
+                let source = CGEventSource(stateID: .combinedSessionState)
+                for keyDown in [true, false] {
+                    let event = CGEvent(keyboardEventSource: source, virtualKey: vKey, keyDown: keyDown)
+                    event?.flags = .maskCommand
+                    event?.post(tap: .cghidEventTap)
+                }
+            }
+        )
+    )
 
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        pasteboard.setData(Data(), forType: transient)
-        try? await Task.sleep(for: .milliseconds(60))
+    static func currentFrontmostApp() -> TargetApp? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        return TargetApp(
+            processIdentifier: app.processIdentifier,
+            bundleIdentifier: app.bundleIdentifier,
+            localizedName: app.localizedName,
+            launchDate: app.launchDate
+        )
+    }
 
-        let source = CGEventSource(stateID: .combinedSessionState)
-        for keyDown in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: vKey, keyDown: keyDown)
-            event?.flags = .maskCommand
-            event?.post(tap: .cghidEventTap)
+    static func paste(
+        _ text: String,
+        expectedDestination: TargetApp?,
+        onKeystrokeSent: @MainActor () -> Void = {}
+    ) async throws {
+        try await coordinator.paste(
+            text,
+            expectedDestination: expectedDestination,
+            onKeystrokeSent: onKeystrokeSent
+        )
+    }
+
+    /// Value-type snapshot of every item on the pasteboard, in every type it offers.
+    private struct PasteboardSnapshot: Sendable {
+        struct Item: Sendable {
+            let entries: [(typeRawValue: String, data: Data)]
         }
 
-        // The app reads the pasteboard when it handles ⌘V, not when it is posted: what it held is
-        // put back a moment later, without holding up the Dictation. Only if nothing wrote to it
-        // meanwhile, such as the next Dictation's paste or a copy by the user.
-        let ours = pasteboard.changeCount
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(300))
-            guard pasteboard.changeCount == ours else { return }
-            pasteboard.clearContents()
-            if !saved.isEmpty { pasteboard.writeObjects(saved) }
+        let items: [Item]
+
+        @MainActor
+        func makePasteboardItems() -> [NSPasteboardItem] {
+            items.map { item in
+                let copy = NSPasteboardItem()
+                for entry in item.entries {
+                    copy.setData(entry.data, forType: NSPasteboard.PasteboardType(entry.typeRawValue))
+                }
+                return copy
+            }
         }
     }
 
-    /// A copy of every item on the pasteboard, in every type it offers.
-    private static func snapshot(_ pasteboard: NSPasteboard) -> [NSPasteboardItem] {
-        (pasteboard.pasteboardItems ?? []).map { item in
-            let copy = NSPasteboardItem()
-            for type in item.types {
-                if let data = item.data(forType: type) { copy.setData(data, forType: type) }
+    private static func snapshot(_ pasteboard: NSPasteboard) -> PasteboardSnapshot {
+        let items = (pasteboard.pasteboardItems ?? []).map { item in
+            let entries: [(String, Data)] = item.types.compactMap { type in
+                guard let data = item.data(forType: type) else { return nil }
+                return (type.rawValue, data)
             }
-            return copy
+            return PasteboardSnapshot.Item(entries: entries)
         }
+        return PasteboardSnapshot(items: items)
     }
 }

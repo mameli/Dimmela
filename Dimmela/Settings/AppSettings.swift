@@ -16,6 +16,8 @@ enum AppSettings {
     /// The enabled Modes' identifiers, in the user's order, one per line.
     static let enabledModesKey = "enabledModes"
     static let defaultModeKey = "defaultMode"
+    /// Per-application Default Mode rules, as `AppModeRules` JSON.
+    static let appModeRulesKey = "appModeRules"
     /// Where the Vocabulary was kept before it moved to a file; copied into the file when it is
     /// created, and left in place for older versions still installed.
     private static let legacyVocabularyKey = "vocabulary"
@@ -26,12 +28,32 @@ enum AppSettings {
     static let speechModelKey = "speechModel"
     /// Off unless the user turns it on: the Post-processing log holds what they dictate.
     static let keepsPostProcessingLogKey = "keepsPostProcessingLog"
+    static let historyRetentionModeKey = "historyRetentionMode"
+    static let historyLimitKey = "historyLimit"
 
     private static var defaults: UserDefaults { .standard }
 
     /// The values a setting has before the user changes it. Called once at launch.
     static func registerDefaults() {
-        defaults.register(defaults: [checkForUpdatesKey: true])
+        defaults.register(defaults: [
+            checkForUpdatesKey: true,
+            historyRetentionModeKey: HistoryRetentionMode.textAndAudio.rawValue,
+            historyLimitKey: HistoryRetention.default.limit,
+        ])
+    }
+
+    static var historyRetention: HistoryRetention {
+        get {
+            let mode = defaults.string(forKey: historyRetentionModeKey)
+                .flatMap(HistoryRetentionMode.init(rawValue:)) ?? .textAndAudio
+            let storedLimit = defaults.integer(forKey: historyLimitKey)
+            let limit = HistoryRetention.allowedLimits.contains(storedLimit) ? storedLimit : HistoryRetention.default.limit
+            return HistoryRetention(mode: mode, limit: limit)
+        }
+        set {
+            defaults.set(newValue.mode.rawValue, forKey: historyRetentionModeKey)
+            defaults.set(newValue.limit, forKey: historyLimitKey)
+        }
     }
 
     static var checkForUpdates: Bool { defaults.bool(forKey: checkForUpdatesKey) }
@@ -97,14 +119,27 @@ enum AppSettings {
         set { defaults.set(newValue?.id ?? "", forKey: defaultModeKey) }
     }
 
+    static var appModeRules: AppModeRules {
+        get { defaults.string(forKey: appModeRulesKey).flatMap(AppModeRules.init(rawValue:)) ?? AppModeRules() }
+        set { defaults.set(newValue.rawValue, forKey: appModeRulesKey) }
+    }
+
     /// The Vocabulary file, one `- term = variants | description` per line, edited in any editor.
     static var vocabularyFile: URL {
         URL.homeDirectory.appending(path: ".dimmela/vocabulary.md")
     }
 
-    /// Read at every Dictation, so edits apply at once.
+    private static let vocabularyStore = VocabularyStore(url: vocabularyFile)
+
+    /// Loads one consistent Vocabulary snapshot, reusing the compiled matcher when unchanged.
+    /// Throws if the file exists but cannot be read.
+    static func loadVocabulary() throws -> Vocabulary {
+        try vocabularyStore.load()
+    }
+
+    /// Best-effort read for Settings previews.
     static var vocabulary: Vocabulary {
-        Vocabulary(text: (try? String(contentsOf: vocabularyFile, encoding: .utf8)) ?? "")
+        (try? vocabularyStore.load()) ?? Vocabulary(text: "")
     }
 
     /// Creates the Vocabulary file if it is missing, with the entries once written in Settings.
