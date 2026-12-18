@@ -258,6 +258,25 @@ struct PostProcessingTests {
         #expect(read == record)
         #expect(read.hasExtraParameters)
         #expect(read.seconds == 1.23)
+        #expect(read.agent == nil)
+    }
+
+    @Test("an AgentCLI record keeps both the agent harness and reasoning effort")
+    func agentCLIRecordKeepsAgentAndReasoning() throws {
+        let profile = ProviderProfile(
+            name: "Fast",
+            provider: Provider(baseURL: AgentCLI.mu.baseURL, model: "copilot/claude-haiku-5.5", reasoning: .low)
+        )
+        let client = AgentCLI.Runner(.mu).client(for: profile)
+        let record = PostProcessingRecord(
+            dictationID: UUID(), date: Date(timeIntervalSince1970: 1_800_000_000), mode: Mode(id: "/modes/clean.md"), instructions: "Clean.",
+            client: client, isAgain: false, transcript: "Ciao", text: "Ciao.", error: nil, seconds: 1.2, profile: profile.name
+        )
+        let line = record.jsonLine
+        #expect(line.contains(#""agent":"mu""#))
+        #expect(line.contains(#""reasoning":"low""#))
+        #expect(line.contains(#""model":"copilot/claude-haiku-5.5""#))
+        #expect(line.contains(#""profile":"Fast""#))
     }
 }
 

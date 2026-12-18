@@ -89,6 +89,11 @@ public struct ChatClient: Sendable {
         !((try? ExtraParameters.parse(extraParameters ?? "").isEmpty) ?? true)
     }
 
+    /// The coding agent CLI backing this client, or `nil` for an HTTP Provider.
+    public var agentCLI: AgentCLI? {
+        AgentCLI.allCases.first { $0.baseURL == baseURL.absoluteString }
+    }
+
     /// The pauses before a request that failed for a passing reason is sent again: twice more.
     /// Short, unlike Takku's: the user is waiting for the paste.
     public static let retryWaits: [Duration] = [.seconds(1), .seconds(3)]

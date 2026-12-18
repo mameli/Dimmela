@@ -29,6 +29,8 @@ public struct PostProcessingRecord: Codable, Equatable, Sendable {
     public let attempts: Int
     /// The Provider profile's name: a fallback one when the profile in use failed.
     public let profile: String?
+    /// The coding agent CLI (`AgentCLI.rawValue`), or `nil` for an HTTP Provider.
+    public let agent: String?
 
     public init(
         dictationID: UUID, date: Date = .now, mode: Mode, instructions: String, client: ChatClient, isAgain: Bool, transcript: String,
@@ -49,6 +51,7 @@ public struct PostProcessingRecord: Codable, Equatable, Sendable {
         self.seconds = (seconds * 100).rounded() / 100
         self.attempts = attempts
         self.profile = profile
+        agent = client.agentCLI?.rawValue
     }
 
     static func version(of instructions: String) -> String {

@@ -91,8 +91,10 @@ struct PostProcessingSettings: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Advanced", isExpanded: $showsAdvanced) {
+            Section(isExpanded: $showsAdvanced) {
                 PostProcessingLogRows()
+            } header: {
+                ExpandableSectionHeader(title: "Advanced", isExpanded: $showsAdvanced)
             }
         }
         .formStyle(.grouped)
@@ -420,7 +422,7 @@ private struct ProfileEditor: View {
 
     /// Reasoning, Extra parameters and the log, at the bottom and closed: most people need none.
     private var advanced: some View {
-        Section("Advanced", isExpanded: $showsAdvanced) {
+        Section(isExpanded: $showsAdvanced) {
             if let cli = profile.agentCLI {
                 if cli.reasoningLevels(for: profile.provider.model, in: agentModels) != nil {
                     AgentReasoningPicker(cli: cli, provider: $profile.provider, models: agentModels)
@@ -430,6 +432,8 @@ private struct ProfileEditor: View {
                 providerAdvancedRows
             }
             PostProcessingLogRows()
+        } header: {
+            ExpandableSectionHeader(title: "Advanced", isExpanded: $showsAdvanced)
         }
         // Open when the user set something, so a profile never sends what the editor hides; an
         // agent's reasoning is chosen by Dimmela for a new profile (`AgentCLI.profile()`).
@@ -585,6 +589,25 @@ private func caption(_ text: String) -> some View {
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+}
+
+/// Makes the whole header of a collapsible Section toggle it, not just macOS's chevron.
+private struct ExpandableSectionHeader: View {
+    let title: LocalizedStringKey
+    @Binding var isExpanded: Bool
+
+    var body: some View {
+        Button {
+            withAnimation {
+                isExpanded.toggle()
+            }
+        } label: {
+            Text(title)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
 }
 
 /// The Post-processing log, in Advanced: for improving prompts, and it holds what the user dictates.
