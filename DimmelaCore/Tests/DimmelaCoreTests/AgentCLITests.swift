@@ -196,7 +196,7 @@ struct AgentCLITests {
             "GITHUB_TOKEN": "ghp", "GH_TOKEN": "gho", "COPILOT_GITHUB_TOKEN": "ghc", "OPENROUTER_API_KEY": "sk-or",
             "GROQ_API_KEY": "gsk", "AWS_ACCESS_KEY_ID": "AKIA", "AWS_BEARER_TOKEN_BEDROCK": "bedrock",
             "GH_ENTERPRISE_TOKEN": "ghe", "CODEX_SANDBOX": "seatbelt", "COPILOT_MODEL": "gpt-6.1-sol",
-            "PI_SHARE_VIEWER_URL": "https://example.com",
+            "PI_SHARE_VIEWER_URL": "https://example.com", "MU_OPENROUTER_BASE_URL": "https://example.com",
             "OPENCODE_CONFIG": "/Users/x/.config/opencode/opencode.json",
             "AGY_CLI_CONFIG": "/Users/x/.gemini/agy.json", "ANTIGRAVITY_HOME": "/Users/x/.agy", "GEMINI_API_KEY": "sk-gem",
         ]
@@ -635,6 +635,81 @@ struct AgentCLITests {
         }
     }
 
+    // MARK: - Mu
+
+    private static var muProfile: ProviderProfile {
+        var profile = AgentCLI.mu.profile()
+        profile.provider.model = "copilot/gpt-5.6-luna"
+        return profile
+    }
+
+    private static let muReply = """
+        {"type":"reasoning_delta","text":"thinking"}
+        {"type":"text_delta","text":"Ciao "}
+        {"type":"text_delta","text":"mondo."}
+        {"type":"meter","input_tokens":80,"output_tokens":12,"turn":1,"elapsed_ms":310}
+        {"type":"done","finish_reason":"stop"}
+        """
+
+    @Test("Mu runs hermetic with --no-tools, --no-session, --no-config and --jsonl, accumulating text deltas")
+    func mu() async throws {
+        let fake = try FakeCLI(.mu, [.init(pattern: "--no-tools*", script: FakeCLI.prints(Self.muReply))])
+
+        let reply = try await fake.runner().client(for: Self.muProfile).complete(Self.dictation)
+
+        #expect(reply == "Ciao mondo.")
+        let run = try #require(fake.calls.first)
+        for flag in ["--no-tools", "--no-session", "--no-config", "--jsonl"] {
+            #expect(run.arguments.contains(flag))
+        }
+        #expect(run.value(after: "--model") == "copilot/gpt-5.6-luna")
+        #expect(run.value(after: "--reasoning") == "off")
+        #expect(run.value(after: "--system-prompt")?.contains("no tools") == true)
+        #expect(run.input.hasPrefix("<instructions>\n"))
+    }
+
+    @Test("Mu maps exit code 3 to notSignedIn and surfaces JSONL errors")
+    func muFailures() async throws {
+        let authFail = try FakeCLI(.mu, [.init(pattern: "--no-tools*", script: FakeCLI.prints("""
+            {"type":"error","code":"auth","message":"token rejected"}
+            """, exit: 3))])
+        await #expect(throws: AgentCLI.Failure.notSignedIn(.mu)) {
+            try await authFail.runner().client(for: Self.muProfile).complete(Self.dictation)
+        }
+
+        let apiFail = try FakeCLI(.mu, [.init(pattern: "--no-tools*", script: FakeCLI.prints("""
+            {"type":"error","code":"provider","message":"upstream overloaded"}
+            """, exit: 1))])
+        await #expect(throws: AgentCLI.Failure.failed(.mu, "upstream overloaded")) {
+            try await apiFail.runner().client(for: Self.muProfile).complete(Self.dictation)
+        }
+    }
+
+    @Test("Mu checks local auth status, lists models with --no-config, and requires a model")
+    func muModelsAndAuth() async throws {
+        let signedOut = try FakeCLI(.mu, [.init(pattern: "auth status --json", script: FakeCLI.prints("""
+            [{"provider":"codex","signed_in":false,"auth_type":"oauth"},{"provider":"copilot","signed_in":false,"auth_type":"oauth_copilot"}]
+            """))])
+        #expect(await signedOut.runner().unavailability() == .notSignedIn(.mu))
+
+        let signedIn = try FakeCLI(.mu, [
+            .init(pattern: "auth status --json", script: FakeCLI.prints("""
+                [{"provider":"codex","signed_in":true,"auth_type":"oauth"},{"provider":"copilot","signed_in":false,"auth_type":"oauth_copilot"}]
+                """)),
+            .init(pattern: "--no-config models --json", script: FakeCLI.prints("""
+                [{"id":"codex/gpt-5.4-mini","provider":"codex","model":"gpt-5.4-mini"},{"id":"copilot/gpt-4.1","provider":"copilot","model":"gpt-4.1"}]
+                """)),
+        ])
+        #expect(await signedIn.runner().unavailability() == nil)
+        let models = await signedIn.runner().models()
+        #expect(models?.map(\.name) == ["codex/gpt-5.4-mini", "copilot/gpt-4.1"])
+        #expect(!AgentCLI.mu.hasDefaultModel)
+        #expect(AgentCLI.mu.reasoningLevels(for: "codex/gpt-5.4-mini", in: models) == Provider.ReasoningEffort.allCases)
+        await #expect(throws: AgentCLI.Failure.noModel(.mu)) {
+            try await signedIn.runner().client(for: AgentCLI.mu.profile()).complete(Self.dictation)
+        }
+    }
+
     // MARK: - Sign-in
 
     @Test("a signed-out CLI says so before any run")
@@ -809,7 +884,7 @@ struct AgentCLITests {
         #expect(profile.agentCLI == cli)
         #expect(!profile.provider.isOnThisMac)
         #expect(profile.provider.model.isEmpty)
-        #expect(profile.provider.reasoning == [AgentCLI.codex: .low, .antigravity: .low, .claude: .off, .pi: .off][cli])
+        #expect(profile.provider.reasoning == [AgentCLI.codex: .low, .antigravity: .low, .claude: .off, .pi: .off, .mu: .off][cli])
     }
 
     /// The process the fake CLI's run is, once it started.

@@ -97,6 +97,8 @@ struct AgentCLIRows: View {
             "Uses a plan you signed in to through OpenCode: no key here, 2–3 s per Dictation. Uses none of your OpenCode settings, and deletes its session afterwards."
         case .pi:
             "Uses a plan you signed in to through Pi: no key here, 1–2 s per Dictation. Uses no tools and none of your extensions, skills or instructions."
+        case .mu:
+            "Uses a plan you signed in to through Mu: no key here, about 1 s per Dictation. Uses no tools, session or settings."
         case .antigravity:
             "Uses the Google plan you signed in to Antigravity (agy) with: no key here. Sends the Transcript to Google, with no tools and none of your Antigravity settings."
         }

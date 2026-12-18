@@ -283,6 +283,7 @@ private struct ProfileRow: View {
         case .claude: return "Your Claude plan, through Claude Code" + (model.isEmpty ? "" : " · \(model)")
         case .opencode: return model.isEmpty ? "To be configured" : "Through OpenCode · \(model)"
         case .pi: return model.isEmpty ? "To be configured" : "Through Pi · \(model)"
+        case .mu: return model.isEmpty ? "To be configured" : "Through Mu · \(model)"
         case .antigravity: return "Your Google plan, through Antigravity" + (model.isEmpty ? "" : " · \(model)")
         case nil: return model.isEmpty ? "To be configured" : model
         }
