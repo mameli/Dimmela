@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+- **Mu (`mu-harness`) provider support**: added Mu as a coding-agent CLI Provider in Settings › Post-processing, running hermetically with `--no-tools`, `--no-session`, `--no-config`, and `--jsonl`.
+- **Complete Agent CLI logging**: Agent CLI profiles now pass their Reasoning level through to `ChatClient`, log `reasoning` in `Dimmela.log`, and record both `agent` and `reasoning` in `post-processing.jsonl`.
+- **Clickable *Advanced* headers**: clicking anywhere on the *Advanced* section header in Settings › Post-processing now expands or collapses it, not just the chevron.
+
 ## 0.4.0
 
 Safer pasting and cancellation, a History window with audio playback and retention controls, per-app Default Modes, and clearer overlay and Settings.
