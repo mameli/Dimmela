@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3
+
+- **Shared `TranscriptCore` 0.1.1**: extracted `AgentCLI`, `AgentCLIRunner`, `ChatClient`, `ExtraParameters`, `ProviderEndpoint`, `ReasoningEffort`, and `Vocabulary` into the shared `TranscriptCore` package while keeping Dimmela's interactive defaults (`RetryPolicy.interactive`, 30-second agent timeout, and `--retries 0` on Mu so Retries and Fallbacks stay within Dimmela's budget).
+- **Tighter Vocabulary prompts**: Post-processing now uses the unified Vocabulary prompt rules, capping displayed variants per term to 3 (all variants are still corrected locally) and telling models not to introduce terms nobody said.
+- **Neutral provider error messages**: HTTP and local-server error messages now use `TranscriptCore`'s shared wording (including explicit HTTP 402 payment-required errors).
+
 ## 0.4.2
 
 - **Mu (`mu-harness`) 0.1.9 integration**: new Mu profiles default to *Low* reasoning (preventing errors on models that reject `"none"`), Dimmela reads per-model `reasoning_efforts` from `mu models --json`, forwards `--timeout` with `--retries 0` so Retries and Fallbacks stay within Dimmela's budget, logs `cached_tokens` and the resolved/upstream `model`, and simplifies the sign-in hint to `mu auth login <provider>`.
