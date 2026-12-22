@@ -18,6 +18,15 @@
         "revision" : "bef2743ccad93e1c04e70c44cd80252d90d2637f",
         "version" : "2.11.0"
       }
+    },
+    {
+      "identity" : "transcriptcore",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/mameli/TranscriptCore.git",
+      "state" : {
+        "revision" : "bb3c92b753f1a6c096c1f8623d9c53208c68bddf",
+        "version" : "0.1.0"
+      }
     }
   ],
   "version" : 3

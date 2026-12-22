@@ -113,9 +113,10 @@ struct VocabularyDictationTests {
             Vocabulary, names and technical terms the speaker uses:
             - Jira: the issue tracker (may be written as "ira")
             - Claude
-            The Transcript comes from automatic speech recognition and may spell them wrong. \
-            Use the Vocabulary and the context to write them right, but correct a word only when you are sure; \
-            otherwise leave it as it is.
+            The Transcript comes from automatic speech recognition and may spell names and technical terms wrong. \
+            A word written as one of the variants listed above is that term: always write the term. \
+            For other words use the Vocabulary and the context to write them right, but correct a word only when you are sure; \
+            otherwise leave it as it is. Do not bring in a term that nobody said.
             """)
     }
 
@@ -125,7 +126,7 @@ struct VocabularyDictationTests {
         folder.write("editor/SKILL.md", "---\nname: editor\n---\nProofread.")
         fake.defaultMode = Mode(id: folder.url.appending(path: "editor").path(percentEncoded: false))
         _ = await dictate("Ciao.")
-        #expect(fake.provider.message(0, "system")?.hasSuffix("otherwise leave it as it is.") == true)
+        #expect(fake.provider.message(0, "system")?.hasSuffix("Do not bring in a term that nobody said.") == true)
         #expect(fake.provider.message(0, "system")?.contains("Proofread.\n\nVocabulary,") == true)
     }
 
