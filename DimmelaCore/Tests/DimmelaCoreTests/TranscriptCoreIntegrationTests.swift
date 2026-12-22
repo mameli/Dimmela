@@ -34,4 +34,22 @@ struct TranscriptCoreIntegrationTests {
         let run = try #require(fake.calls.first)
         #expect(run.value(after: "--system-prompt") == AppIdentity.dimmela.systemPrompt)
     }
+
+    @Test("Dimmela disables Mu internal retries so its own retry/fallback budget applies")
+    func muDisablesInternalRetries() async throws {
+        let fake = try FakeCLI(.mu, [.init(pattern: "--no-tools*", script: FakeCLI.prints(#"""
+            {"type":"text_delta","text":"OK"}
+            {"type":"done","finish_reason":"stop","model":"copilot/gpt-5.6-luna"}
+            """#))])
+        var profile = AgentCLI.mu.profile()
+        profile.provider.model = "copilot/gpt-5.6-luna"
+        let reply = try await fake.runner().client(for: profile).complete([
+            ChatMessage(role: .system, content: "Clean up."),
+            ChatMessage(role: .user, content: "Ciao."),
+        ])
+        #expect(reply == "OK")
+        let run = try #require(fake.calls.first)
+        #expect(run.value(after: "--retries") == "0")
+        #expect(run.value(after: "--timeout") == "30")
+    }
 }

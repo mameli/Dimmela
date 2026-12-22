@@ -32,9 +32,18 @@ extension AgentCLI.Runner {
         locate: (@Sendable () async -> URL?)? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         timeout: Duration = AgentCLI.Runner.timeout,
+        retries: Int? = 0,
         log: @escaping @Sendable (String) -> Void = { _ in }
     ) {
-        self.init(cli, identity: .dimmela, locate: locate, environment: environment, timeout: timeout, log: log)
+        self.init(
+            cli,
+            identity: .dimmela,
+            locate: locate,
+            environment: environment,
+            timeout: timeout,
+            retries: retries,
+            log: log
+        )
     }
 
     public func client(for profile: ProviderProfile) -> ChatClient {
