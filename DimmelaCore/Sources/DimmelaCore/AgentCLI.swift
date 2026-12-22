@@ -51,7 +51,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         case .claude: "claude auth login"
         case .opencode: "opencode auth login"
         case .pi: "pi"
-        case .mu: "mu auth login <codex|copilot|openrouter>"
+        case .mu: "mu auth login <provider>"
         // It signs in when started with no arguments.
         case .antigravity: "agy"
         }
@@ -59,11 +59,11 @@ public enum AgentCLI: String, CaseIterable, Sendable {
 
     /// A new profile: light on the plan and quick, as a Dictation waits for it (Codex refuses no
     /// reasoning at all, Copilot's own model refuses any level, OpenCode has none, Antigravity's
-    /// default model has no Off and is at High unless told).
+    /// default model has no Off and is at High unless told, and several models Mu runs refuse Off).
     public func profile() -> ProviderProfile {
         let reasoning: Provider.ReasoningEffort? = switch self {
-        case .codex, .antigravity: .low
-        case .claude, .pi, .mu: .off
+        case .codex, .antigravity, .mu: .low
+        case .claude, .pi: .off
         case .copilot, .opencode: nil
         }
         return ProviderProfile(name: name, provider: Provider(baseURL: baseURL, model: "", reasoning: reasoning))
@@ -146,7 +146,13 @@ public enum AgentCLI: String, CaseIterable, Sendable {
             }
         case .mu:
             let models = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []
-            return models.compactMap { ($0["id"] as? String).map { Model($0) } }
+            let order = Provider.ReasoningEffort.allCases
+            return models.compactMap { model in
+                guard let id = model["id"] as? String else { return nil }
+                let levels = (model["reasoning_efforts"] as? [String])?
+                    .compactMap(Provider.ReasoningEffort.init)
+                return Model(id, reasoning: levels.map { parsed in order.filter(parsed.contains) })
+            }
         case .copilot:
             // The chat models the user's plan or organisation turned on; auto is the menu's Default.
             let catalog = String(decoding: data, as: UTF8.self).split(separator: "\n").last { $0.contains("fetched model catalog") }
@@ -208,8 +214,11 @@ public enum AgentCLI: String, CaseIterable, Sendable {
             return nil
         case .copilot:
             return Self.isCopilotAuto(model) ? [] : all
-        case .claude, .pi, .mu:
+        case .claude, .pi:
             return all
+        case .mu:
+            let model = model.trimmingCharacters(in: .whitespaces)
+            return models?.first { $0.name == model }?.reasoning.map { levels in all.filter(levels.contains) } ?? all
         case .codex:
             let model = model.trimmingCharacters(in: .whitespaces)
             let known = (models ?? []).compactMap(\.reasoning)
@@ -280,7 +289,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
 
     /// The arguments for one run in `folder`, empty, reading the prompt from standard input and
     /// writing its events as JSON (see `outcome(ofEvents:)`).
-    func arguments(model: String, reasoning: Provider.ReasoningEffort?, folder: URL) -> [String] {
+    func arguments(model: String, reasoning: Provider.ReasoningEffort?, folder: URL, timeout: Duration = Runner.timeout) -> [String] {
         let model = model.trimmingCharacters(in: .whitespaces)
         switch self {
         case .codex:
@@ -342,8 +351,10 @@ public enum AgentCLI: String, CaseIterable, Sendable {
             arguments += ["--thinking", level == .off ? "off" : level.rawValue]
             return arguments
         case .mu:
+            let seconds = max(1, Int((timeout / .seconds(1)).rounded(.up)))
             var arguments = [
                 "--no-tools", "--no-session", "--no-config", "--jsonl",
+                "--timeout", String(seconds), "--retries", "0",
                 "--system-prompt", Self.systemPrompt,
             ]
             if !model.isEmpty { arguments += ["--model", model] }
@@ -519,7 +530,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         var reply: String?
         /// Why the run failed, in the provider's words; `nil` if it did not.
         var failure: String?
-        var inputTokens = 0, outputTokens = 0
+        var inputTokens = 0, outputTokens = 0, cachedTokens = 0
         /// What a Copilot run used instead of tokens.
         var premiumRequests: Double?
         /// Commands, file reads and other tools the agent tried despite having none.
@@ -534,7 +545,9 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         /// What the run used, for the log; empty if the agent did not say.
         var usage: String {
             if let premiumRequests { return "\(premiumRequests.formatted()) premium requests" }
-            return inputTokens + outputTokens > 0 ? "\(inputTokens) tokens in, \(outputTokens) out" : ""
+            guard inputTokens + outputTokens > 0 else { return "" }
+            let cached = cachedTokens > 0 ? " (\(cachedTokens) cached)" : ""
+            return "\(inputTokens) tokens in\(cached), \(outputTokens) out"
         }
     }
 
@@ -611,6 +624,13 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         case "meter":
             outcome.inputTokens += event["input_tokens"] as? Int ?? 0
             outcome.outputTokens += event["output_tokens"] as? Int ?? 0
+            outcome.cachedTokens += event["cached_tokens"] as? Int ?? 0
+        case "done":
+            if let upstream = event["upstream_model"] as? String, !upstream.isEmpty {
+                outcome.model = upstream
+            } else if let model = event["model"] as? String, !model.isEmpty {
+                outcome.model = model
+            }
         case "error":
             outcome.failure = message(event["message"] as? String) ?? event["code"] as? String ?? "error"
         default:
