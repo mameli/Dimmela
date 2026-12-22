@@ -74,15 +74,15 @@ struct ChatClientTests {
 
     @Test("a refused request says what Settings adds to it, not the parameters", arguments: [
         (400, Provider.ReasoningEffort.high, #"{"x":1}"#,
-         "The provider answered with error 400: use xhigh. Settings › Post-processing sets Reasoning: High and Extra parameters."),
-        (422, .off, "", "The provider answered with error 422: use xhigh. Settings › Post-processing sets Reasoning: Off."),
-        (400, nil, #"{"x":1}"#, "The provider answered with error 400: use xhigh. Settings › Post-processing sets Extra parameters."),
+         "The provider answered with error 400: use xhigh. The profile sets Reasoning: High and Extra parameters."),
+        (422, .off, "", "The provider answered with error 422: use xhigh. The profile sets Reasoning: Off."),
+        (400, nil, #"{"x":1}"#, "The provider answered with error 400: use xhigh. The profile sets Extra parameters."),
         (400, nil, "", "The provider answered with error 400: use xhigh"),
         // Not a refusal of what was sent: nothing added.
         (401, .high, #"{"x":1}"#, "The provider answered with error 401: use xhigh"),
         // The Extra parameters replaced the menu's level: it was not sent, so it is not named.
         (400, .high, #"{"reasoning_effort":"banana"}"#,
-         "The provider answered with error 400: use xhigh. Settings › Post-processing sets Extra parameters."),
+         "The provider answered with error 400: use xhigh. The profile sets Extra parameters."),
     ] as [(Int, Provider.ReasoningEffort?, String, String)])
     func refusedWithSettings(status: Int, effort: Provider.ReasoningEffort?, extra: String, expected: String) async {
         let stub = StubTransport()
@@ -134,7 +134,7 @@ struct ChatClientTests {
     func cutMessageWithSettings() {
         let failure = ChatClient.Failure.http(status: 400, message: "Input should be 'none'…", reasoning: .high)
         #expect(failure.localizedDescription
-            == "The provider answered with error 400: Input should be 'none'… Settings › Post-processing sets Reasoning: High.")
+            == "The provider answered with error 400: Input should be 'none'… The profile sets Reasoning: High.")
     }
 
     @Test("a reply in chunks (Mistral reasoning) gives the text chunks, not the thinking")

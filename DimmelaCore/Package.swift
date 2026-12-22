@@ -7,8 +7,11 @@ let package = Package(
     products: [
         .library(name: "DimmelaCore", targets: ["DimmelaCore"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/mameli/TranscriptCore.git", from: "0.1.1"),
+    ],
     targets: [
-        .target(name: "DimmelaCore"),
+        .target(name: "DimmelaCore", dependencies: ["TranscriptCore"]),
         .testTarget(name: "DimmelaCoreTests", dependencies: ["DimmelaCore"]),
     ]
 )
