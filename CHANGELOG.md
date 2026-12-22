@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2
+
+- **Mu (`mu-harness`) 0.1.9 integration**: new Mu profiles default to *Low* reasoning (preventing errors on models that reject `"none"`), Dimmela reads per-model `reasoning_efforts` from `mu models --json`, forwards `--timeout` with `--retries 0` so Retries and Fallbacks stay within Dimmela's budget, logs `cached_tokens` and the resolved/upstream `model`, and simplifies the sign-in hint to `mu auth login <provider>`.
+- **FluidAudio 0.18.8**: Cohere Transcribe 2.0 cross-attention cache (`v5`) and INT8 Nano decoder (existing `v3` downloads keep working via automatic fallback), lower alignment memory footprint, faster Parakeet Unified decoding with tail punctuation fixes, and fewer false custom-vocabulary insertions.
+- **Sparkle 2.11.0**: security fixes for package-based updates, sandboxed update paths, and user-initiated links, plus app activation when checking for updates from the menu bar.
+
 ## 0.4.1
 
 - **Mu (`mu-harness`) provider support**: added Mu as a coding-agent CLI Provider in Settings › Post-processing, running hermetically with `--no-tools`, `--no-session`, `--no-config`, and `--jsonl`.

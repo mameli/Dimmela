@@ -227,7 +227,7 @@
 			repositoryURL = "https://github.com/FluidInference/FluidAudio";
 			requirement = {
 				kind = upToNextMinorVersion;
-				minimumVersion = 0.18.7;
+				minimumVersion = 0.18.8;
 			};
 		};
 		A1000000000000000000002C /* XCRemoteSwiftPackageReference "Sparkle" */ = {
@@ -235,7 +235,7 @@
 			repositoryURL = "https://github.com/sparkle-project/Sparkle";
 			requirement = {
 				kind = upToNextMinorVersion;
-				minimumVersion = 2.10.0;
+				minimumVersion = 2.11.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
